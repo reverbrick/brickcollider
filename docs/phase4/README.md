@@ -14,6 +14,6 @@ Raw bytes: `midi-capture.bin` (7332 bytes). Decoded: `cc-map.txt`.
 
 ## Knob layout (second capture, `midi-capture-2.bin`, `cc-map-2.txt`)
 
-Knobs turned in the order 1→12 sent **CC 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0**: the CC number counts down. Knobs 13–16 continue the same order (confirmed by the user): CC 15, 14, 13, 12. Full map, knob 1..16 → CC: `11 10 9 8 7 6 5 4 3 2 1 0 15 14 13 12`. Every knob reached full or near-full travel, from about 0 to 10k–16k.
+Twelve knobs turned in order sent **CC 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0**: the CC number counts down. The first bcknobs test showed that the capture started at the second row: the knob mapped to CC 11 was physical knob 5. Corrected map, knob 1..16 → CC: `15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0` (knob n = CC 16−n). Every knob reached full or near-full travel, from about 0 to 10k–16k.
 
 Also verified: **the controller and adb over USB work at the same time** on this setup, so no cable swaps are needed.

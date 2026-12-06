@@ -14,9 +14,10 @@ use std::net::UdpSocket;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Physical knob (1..16, as labelled/turned) -> CC number (MSB). Measured on the
-/// OpenDeck pico_pe: docs/phase4/README.md
-const KNOB_CC: [u8; 16] = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12];
+/// Physical knob (1..16, rows of 4 from the top left) -> CC number (MSB). On the
+/// OpenDeck pico_pe the CC counts down: knob 1 = CC 15 ... knob 16 = CC 0.
+/// docs/phase4/README.md
+const KNOB_CC: [u8; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
 
 /// Knob -> (bc_perf control, default value). Controls are 0..1 in bc_perf.
 /// `None` = unassigned. Defaults mirror examples/tests/synthdefs.scd.
