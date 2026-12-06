@@ -32,7 +32,7 @@ if [ -z "$PATCH" ]; then
   [ ${#names[@]} -eq 1 ] && PATCH=${names[0]} || { echo "several defs (${names[*]}): name the patch to play" >&2; PATCH=; }
 fi
 
-adb push "$TMP"/*.scsyndef $(ls "$TMP"/*.map 2>/dev/null) "$DEST/" >/dev/null
+adb push "$TMP"/*.scsyndef $(ls "$TMP"/*.map 2>/dev/null) "$DEST/" >/dev/null 2>&1
 files=""; for f in "$TMP"/*.scsyndef "$TMP"/*.map; do [ -e "$f" ] && files="$files '$DEST/$(basename "$f")'"; done
 adb shell "touch $files; ${PATCH:+mkdir -p /tmp/brickcollider; echo '$PATCH' > /tmp/brickcollider/patch}"
 echo "pushed: ${names[*]}${PATCH:+   playing: $PATCH}"
