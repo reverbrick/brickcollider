@@ -1,6 +1,10 @@
 #!/bin/sh
 # BrickCollider on-device control (busybox sh). Lives in the bundle root.
-#   bc start [period] [nperiods] [rate]   jackd on hw:0,0 + scsynth (default 256 3 48000)
+#   bc start [period] [nperiods] [rate] [--perf]
+#                                         jackd on hw:0,0 + scsynth (default 256 3 48000);
+#                                         --perf: CPU governor "performance" until bc stop
+#                                         --net:  scsynth listens on all interfaces (WiFi), not
+#                                                 only 127.0.0.1. Unauthenticated: trusted networks only
 #   bc tone [freq] [amp]                  start/replace test sine (node 1000)
 #   bc silence                            free the test sine
 #   bc status                             scsynth /status, processes, CPU, memory
@@ -21,21 +25,32 @@ daemon() { # name, command...
 }
 alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 pid() { cat "$RUN/$1.pid" 2>/dev/null; }
+GOV=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+set_gov() { for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do echo "$1" > "$c" 2>/dev/null; done; }
+restore_gov() { [ -f "$RUN/governor.orig" ] && { set_gov "$(cat "$RUN/governor.orig")"; rm -f "$RUN/governor.orig"; }; }
 
 case "$1" in
 start)
-  P=${2:-256}; N=${3:-3}; R=${4:-48000}
+  shift; PERF=; ARGS=
+  BIND=127.0.0.1
+  for a in "$@"; do case "$a" in --perf) PERF=1;; --net) BIND=0.0.0.0;; *) ARGS="$ARGS $a";; esac; done
+  set -- $ARGS
+  P=${1:-256}; N=${2:-3}; R=${3:-48000}
   alive jackd && { echo "already running (bc stop first)"; exit 1; }
+  if [ -n "$PERF" ]; then
+    [ -f "$RUN/governor.orig" ] || cat "$GOV" > "$RUN/governor.orig"
+    set_gov performance; echo "cpu governor: performance (was $(cat "$RUN/governor.orig"); restored by bc stop)"
+  fi
   echo 1 > /tmp/stay_awake   # NextUI convention: no auto-sleep while audio runs
   echo "jackd: hw:0,0 ${R} Hz, period $P x $N  (latency $(( P * N * 1000 / R )) ms)"
   daemon jackd "'$D/bin/jackd' -R -P 70 -t 2000 -d alsa -P hw:0,0 -r $R -p $P -n $N -o 2"
   i=0; while [ $i -lt 30 ] && ! grep -q "ALSA: use" "$RUN/jackd.log" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
-  alive jackd || { echo "jackd failed:"; cat "$RUN/jackd.log"; exit 1; }
-  daemon scsynth "'$D/bin/scsynth' -u $PORT -i 0 -o 2 -R 0 -l 2 -U '$D/plugins'"
+  alive jackd || { echo "jackd failed:"; cat "$RUN/jackd.log"; restore_gov; exit 1; }
+  daemon scsynth "'$D/bin/scsynth' -u $PORT -B $BIND -i 0 -o 2 -R 0 -l 2 -U '$D/plugins'"
   i=0; while [ $i -lt 50 ]; do "$OSC" -w 200 $PORT /status "" >/dev/null 2>&1 && break; i=$((i+1)); done
-  alive scsynth || { echo "scsynth failed:"; cat "$RUN/scsynth.log"; exit 1; }
+  alive scsynth || { echo "scsynth failed:"; cat "$RUN/scsynth.log"; restore_gov; exit 1; }
   "$OSC" $PORT /d_loadDir s "$D/synthdefs"; sleep 0.3
-  echo "running: jackd $(pid jackd), scsynth $(pid scsynth)"
+  echo "running: jackd $(pid jackd), scsynth $(pid scsynth) on udp $BIND:$PORT"
   ;;
 tone)
   "$OSC" $PORT /n_free i 1000 2>/dev/null
@@ -58,7 +73,7 @@ status)
 stop)
   for n in scsynth jackd; do alive $n && kill "$(pid $n)"; done; sleep 1
   for n in scsynth jackd; do alive $n && kill -9 "$(pid $n)"; rm -f "$RUN/$n.pid"; done
-  rm -f /tmp/stay_awake; echo stopped
+  restore_gov; rm -f /tmp/stay_awake; echo "stopped (cpu governor: $(cat $GOV))"
   ;;
 log) tail -n "${3:-40}" "$RUN/${2:-scsynth}.log" ;;
 *) sed -n '2,8p' "$0"; exit 2 ;;

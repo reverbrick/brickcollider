@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Phase 3: long stability run on the Brick (host side, over adb).
-#   scripts/phase3-soak.sh [minutes] [period] [nperiods] [extra-sines]
+#   scripts/phase3-soak.sh [minutes] [period] [nperiods] [extra-sines] [--perf]
 # Samples every 60 s: xruns (cumulative), scsynth avg/peak CPU, RSS, MemAvailable,
 # CPU temperature and clock.
 set -uo pipefail
-MIN=${1:-30}; P=${2:-128}; N=${3:-3}; EXTRA=${4:-50}
+MIN=${1:-30}; P=${2:-128}; N=${3:-3}; EXTRA=${4:-50}; PERF=${5:-}
 B=/mnt/SDCARD/BrickCollider/bc
 OSC=/mnt/SDCARD/BrickCollider/bin/oscsend
 adb shell "$B stop" >/dev/null 2>&1
-adb shell "$B start $P $N" || exit 1
+adb shell "$B start $P $N $PERF" || exit 1
 adb shell "$B tone 440 0.05" >/dev/null
 for i in $(seq 1 "$EXTRA"); do
   adb shell "$OSC 57110 /s_new siiisfsf bc_sine $((2000+i)) 0 0 freq $((200+i*7)) amp 0.001" >/dev/null
 done
-echo "soak: ${MIN} min, ${P}x${N} ($((P*N*1000/48000)) ms), tone + $EXTRA sines, started $(date +%T)"
+echo "soak: ${MIN} min, ${P}x${N} ($((P*N*1000/48000)) ms), tone + $EXTRA sines ${PERF:-(schedutil)}, started $(date +%T)"
 printf '%-5s %-6s %-7s %-7s %-7s %-9s %-9s %-7s %-6s %s\n' min xruns avg% peak% synths jackdRSS scsynRSS memAvMB tempC MHz
 for m in $(seq 1 "$MIN"); do
   sleep 60

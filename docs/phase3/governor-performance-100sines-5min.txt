@@ -1,0 +1,12 @@
+cpu governor: performance (was schedutil; restored by bc stop)
+jackd: hw:0,0 48000 Hz, period 128 x 3  (latency 8 ms)
+running: jackd 13932, scsynth 13937
+soak: 5 min, 128x3 (8 ms), tone + 100 sines --perf, started 22:40:00
+min   xruns  avg%    peak%   synths  jackdRSS  scsynRSS  memAvMB tempC  MHz
+1     0      23.7    25.8    101     126MB     122MB     637     37     1800
+2     0      23.2    23.3    101     126MB     122MB     637     37     1800
+3     0      23.2    23.6    101     126MB     122MB     637     37     1800
+4     0      23.0    23.1    101     126MB     122MB     637     37     1800
+5     0      23.2    24.0    101     126MB     122MB     637     37     1800
+finished 22:45:01
+stopped (cpu governor: schedutil)

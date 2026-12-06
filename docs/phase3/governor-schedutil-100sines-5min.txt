@@ -1,0 +1,11 @@
+jackd: hw:0,0 48000 Hz, period 128 x 3  (latency 8 ms)
+running: jackd 12968, scsynth 12973
+soak: 5 min, 128x3 (8 ms), tone + 100 sines (schedutil), started 22:34:52
+min   xruns  avg%    peak%   synths  jackdRSS  scsynRSS  memAvMB tempC  MHz
+1     0      65.3    65.9    101     126MB     123MB     637     33     1800
+2     0      65.7    66.4    101     126MB     123MB     636     35     1608
+3     0      65.9    66.1    101     126MB     123MB     636     34     1800
+4     0      65.8    66.1    101     126MB     123MB     637     33     1800
+5     0      66.1    66.8    101     126MB     123MB     637     34     1008
+finished 22:39:52
+stopped (cpu governor: schedutil)
