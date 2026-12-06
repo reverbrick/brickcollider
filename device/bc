@@ -9,7 +9,7 @@
 #   bc silence                            free the test sine
 #   bc knobs [synthdef]                   start bc_perf (node 3000) + bcknobs: USB MIDI knobs -> /n_set
 #   bc ui [synthdef]                      same, in the foreground, with the 4x4 grid on screen and
-#                                         A=PLAY B=FREEZE L1/R1=page SELECT+START=quit (used by the pak)
+#                                         controller buttons per map, L1/R1=page, SELECT+START=quit (pak)
 #   bc status                             scsynth /status, processes, CPU, memory
 #   bc stop                               stop scsynth and jackd
 D=$(cd "$(dirname "$0")" && pwd)

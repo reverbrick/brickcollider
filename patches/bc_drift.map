@@ -1,0 +1,5 @@
+tempo density pitch spread
+cutoff resonance envamt decay
+wave sub drone kick
+delay feedback reverb amp
+b1=play b2=freeze b3=t_mutate:trig b4=fill:hold

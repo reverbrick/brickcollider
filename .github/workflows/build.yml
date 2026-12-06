@@ -52,6 +52,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             supercollider-language xvfb xauth
           timeout 300 xvfb-run -a sclang examples/tests/synthdefs.scd "$PWD/out/BrickCollider/synthdefs"
+          for f in patches/*.scd; do timeout 120 xvfb-run -a sclang "$f" "$PWD/out/BrickCollider/synthdefs"; done
           ls -l out/BrickCollider/synthdefs
 
       - name: ABI check (glibc <= 2.33, GLIBCXX <= 3.4.28, aarch64)

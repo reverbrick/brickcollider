@@ -17,3 +17,7 @@ Raw bytes: `midi-capture.bin` (7332 bytes). Decoded: `cc-map.txt`.
 Twelve knobs turned in order sent **CC 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0**: the CC number counts down. The first bcknobs test showed that the capture started at the second row: the knob mapped to CC 11 was physical knob 5. Corrected map, knob 1..16 → CC: `15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0` (knob n = CC 16−n). Every knob reached full or near-full travel, from about 0 to 10k–16k.
 
 Also verified: **the controller and adb over USB work at the same time** on this setup, so no cable swaps are needed.
+
+## Buttons (third capture)
+
+The 4 buttons send **CC 0–3 on channel 1, MSB only**: 127 on press and 0 on release (button n = CC n−1). These are the same CC numbers as knobs 13–16, but a knob's MSB is always followed by its LSB, and a button's never is. The "4 odd MSB-only zeros" in the first capture were the buttons' state snapshot. bcknobs treats an MSB that isn't followed by its LSB (next message, or 4 ms of silence) as a button.

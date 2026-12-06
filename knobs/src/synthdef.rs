@@ -34,19 +34,48 @@ pub fn parse(b: &[u8]) -> Option<Def> {
     Some(Def { name, controls })
 }
 
-/// Controls driven by buttons or routing, never put on a knob.
-pub const NOT_KNOBS: [&str; 4] = ["out", "play", "freeze", "gate"];
+/// Controls never put on a knob automatically (buttons, routing).
+pub const NOT_KNOBS: [&str; 5] = ["out", "play", "freeze", "gate", "fill"];
 
-/// Knob layout: up to 16 per page. Each slot is (control name, default).
-pub fn layout(def: &Def, map: Option<&str>) -> Vec<Option<(String, f32)>> {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode { Toggle, Hold, Trig }
+
+/// Controller button n (1..4) -> control. Map syntax: `b1=play`, `b4=fill:hold`,
+/// `b3=t_mutate:trig`; mode defaults to toggle.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ButtonMap { pub n: usize, pub name: String, pub mode: Mode, pub default: f32 }
+
+pub struct Layout { pub knobs: Vec<Option<(String, f32)>>, pub buttons: Vec<ButtonMap> }
+
+pub fn layout(def: &Def, map: Option<&str>) -> Layout {
     let find = |n: &str| def.controls.iter().find(|(c, _)| c == n).cloned();
-    match map {
-        Some(text) => text.split_whitespace().map(|t| if t == "-" { None } else { find(t) }).collect(),
-        None => def.controls.iter().filter(|(n, _)| !NOT_KNOBS.contains(&n.as_str())).cloned().map(Some).collect(),
+    let mut knobs = Vec::new();
+    let mut buttons = Vec::new();
+    for t in map.unwrap_or("").split_whitespace() {
+        if let Some((key, rest)) = t.split_once('=') {
+            let n = key.trim_start_matches(['b', 'B']).parse::<usize>().ok().filter(|n| (1..=4).contains(n));
+            let (name, mode) = rest.split_once(':').unwrap_or((rest, "toggle"));
+            let mode = match mode { "hold" => Mode::Hold, "trig" => Mode::Trig, _ => Mode::Toggle };
+            match (n, find(name)) {
+                (Some(n), Some((name, default))) => buttons.push(ButtonMap { n, name, mode, default }),
+                _ => eprintln!("map: ignoring button {t}"),
+            }
+        } else {
+            knobs.push(if t == "-" { None } else { find(t) });
+        }
     }
+    if map.is_none() {
+        knobs = def.controls.iter().filter(|(n, _)| !NOT_KNOBS.contains(&n.as_str()) && !n.starts_with("t_")).cloned().map(Some).collect();
+    }
+    if buttons.is_empty() {
+        for (n, name) in [(1, "play"), (2, "freeze")] {
+            if let Some((name, default)) = find(name) { buttons.push(ButtonMap { n, name, mode: Mode::Toggle, default }); }
+        }
+    }
+    Layout { knobs, buttons }
 }
 
-pub fn load(dir: &Path, name: &str) -> Result<(Def, Vec<Option<(String, f32)>>), String> {
+pub fn load(dir: &Path, name: &str) -> Result<(Def, Layout), String> {
     let path = dir.join(format!("{name}.scsyndef"));
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let def = parse(&bytes).ok_or_else(|| format!("{}: not a SynthDef", path.display()))?;
@@ -78,7 +107,11 @@ mod tests {
     }
     #[test] fn layout_default_and_map() {
         let d = parse(&fake()).unwrap();
-        assert_eq!(layout(&d, None), vec![Some(("amp".into(), 0.2)), Some(("filter".into(), 0.5))]);
-        assert_eq!(layout(&d, Some("filter - amp nope")), vec![Some(("filter".into(), 0.5)), None, Some(("amp".into(), 0.2)), None]);
+        let l = layout(&d, None);
+        assert_eq!(l.knobs, vec![Some(("amp".into(), 0.2)), Some(("filter".into(), 0.5))]);
+        assert_eq!(l.buttons, vec![ButtonMap { n: 1, name: "play".into(), mode: Mode::Toggle, default: 0.0 }]);
+        let l = layout(&d, Some("filter - amp nope\nb2=play:hold b9=amp b3=nope"));
+        assert_eq!(l.knobs, vec![Some(("filter".into(), 0.5)), None, Some(("amp".into(), 0.2)), None]);
+        assert_eq!(l.buttons, vec![ButtonMap { n: 2, name: "play".into(), mode: Mode::Hold, default: 0.0 }]);
     }
 }

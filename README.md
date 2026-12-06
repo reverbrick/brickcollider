@@ -49,7 +49,7 @@ adb shell /mnt/SDCARD/BrickCollider/bc stop
 On the Brick, open **Tools → BrickCollider** (installed by `scripts/deploy.sh`). This starts audio and shows a 4x4 grid of the patch's parameters, played from the 16-knob controller:
 
 - A tile's bar is dim until its knob picks up the current value. A white marker shows where the knob physically is.
-- **A** = PLAY/STOP, **B** = FREEZE, **L1/R1** = page, **SELECT+START** = quit (stops audio).
+- The controller's 4 buttons drive patch controls set in the patch's `.map` (default: 1 = PLAY, 2 = FREEZE). The Brick's **A**/**B** act as buttons 1/2, **L1/R1** change page, and **SELECT+START** quits (stops audio).
 
 Over adb, `bc ui` does the same, and `bc knobs` runs the knobs without the screen.
 
@@ -59,7 +59,7 @@ Over adb, `bc ui` does the same, and `bc knobs` runs the knobs without the scree
 scripts/push-synth.sh path/to/patch.scd
 ```
 
-This compiles the SynthDefs with headless `sclang` from SuperCollider.app on the Mac, pushes them (plus `<name>.map`, if present) to the Brick, and switches to the patch. The running `bcknobs` swaps the synth in about a second, without restarting audio or the screen, and keeps knob values for controls with the same name. A `.scd` writes its defs with `.writeDefFile(thisProcess.argv[0])`. A `<name>.map` lists control names in knob order, with `-` for an empty knob; without one, knobs follow the SynthDef's control order. CI is for releases and Rust changes.
+This compiles the SynthDefs with headless `sclang` from SuperCollider.app on the Mac, pushes them (plus `<name>.map`, if present) to the Brick, and switches to the patch. The running `bcknobs` swaps the synth in about a second, without restarting audio or the screen, and keeps knob values for controls with the same name. A `.scd` writes its defs with `.writeDefFile(thisProcess.argv[0])`. A `<name>.map` lists control names in knob order, with `-` for an empty knob, plus button assignments such as `b1=play b2=freeze b3=t_mutate:trig b4=fill:hold` (modes: toggle (default), hold, trig). Without a map, knobs follow the SynthDef's control order. Patches live in [patches/](patches/); [bc_drift](patches/bc_drift.scd) uses all 16 knobs and 4 buttons. CI is for releases and Rust changes.
 
 ## Layout
 

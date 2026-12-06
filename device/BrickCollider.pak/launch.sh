@@ -1,7 +1,8 @@
 #!/bin/sh
 # NextUI Tools pak: BrickCollider performance screen.
 # NextUI exits while a pak runs, so the screen and buttons are ours.
-# A = PLAY, B = FREEZE, L1/R1 = page, SELECT+START = quit back to NextUI.
+# Controller buttons 1-4 per patch map (default 1 = PLAY, 2 = FREEZE; Brick A/B = buttons 1/2),
+# L1/R1 = page, SELECT+START = quit back to NextUI.
 D=/mnt/SDCARD/BrickCollider
 "$D/bc" stop >/dev/null 2>&1
 "$D/bc" start 128 3 --perf >/tmp/brickcollider-pak.log 2>&1 || exit 1
