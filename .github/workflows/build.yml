@@ -40,6 +40,7 @@ jobs:
         continue-on-error: true
         env:
           QT_QPA_PLATFORM: offscreen
+          QTWEBENGINE_DISABLE_SANDBOX: 1   # CI container runs as root; Chromium refuses its sandbox
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             supercollider-language xvfb xauth
