@@ -16,5 +16,6 @@ gh run download "$RUN_ID" -R "$REPO" -n BrickCollider -D "$TMP"
 adb get-state >/dev/null
 adb shell "[ -x '$DEST/bc' ] && '$DEST/bc' stop >/dev/null 2>&1; mkdir -p '$DEST'"
 adb push "$TMP/BrickCollider/." "$DEST/" | tail -1
-adb shell "chmod +x '$DEST/bc' '$DEST'/bin/* 2>/dev/null; cat '$DEST/VERSION.txt'"
+PAK=/mnt/SDCARD/Tools/tg5040/BrickCollider.pak
+adb shell "chmod +x '$DEST/bc' '$DEST'/bin/* 2>/dev/null; mkdir -p '$PAK' && cp '$DEST/BrickCollider.pak/launch.sh' '$PAK/' && chmod +x '$PAK/launch.sh'; cat '$DEST/VERSION.txt'"
 echo "deployed to $DEST   try: adb shell $DEST/bc start && adb shell $DEST/bc tone 440"

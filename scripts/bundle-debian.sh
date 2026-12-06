@@ -21,6 +21,8 @@ cp /usr/lib/$MA/jack/jack_alsa.so "$OUT/jack/"
 gcc -O2 -Wall -o "$OUT/bin/oscsend" "$ROOT/tools/oscsend.c"
 python3 "$ROOT/tools/mksynthdef.py" "$OUT/synthdefs"
 cp "$ROOT/device/bc" "$OUT/bc"
+cp "$ROOT"/examples/tests/*.map "$OUT/synthdefs/"          # knob layouts for bcknobs
+cp -r "$ROOT/device/BrickCollider.pak" "$OUT/"               # NextUI Tools pak (deploy.sh installs it)
 
 # Libraries the Brick already has (and must use: glibc family, C++ runtime,
 # ALSA so the system asound.conf applies, udev to match the running udevd).

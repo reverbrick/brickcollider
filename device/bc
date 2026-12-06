@@ -8,6 +8,8 @@
 #   bc tone [freq] [amp]                  start/replace test sine (node 1000)
 #   bc silence                            free the test sine
 #   bc knobs [synthdef]                   start bc_perf (node 3000) + bcknobs: USB MIDI knobs -> /n_set
+#   bc ui [synthdef]                      same, in the foreground, with the 4x4 grid on screen and
+#                                         A=PLAY B=FREEZE L1/R1=page SELECT+START=quit (used by the pak)
 #   bc status                             scsynth /status, processes, CPU, memory
 #   bc stop                               stop scsynth and jackd
 D=$(cd "$(dirname "$0")" && pwd)
@@ -63,9 +65,15 @@ knobs)
   alive scsynth || { echo "scsynth not running (bc start first)"; exit 1; }
   alive bcknobs && kill "$(pid bcknobs)"
   "$OSC" $PORT /n_free i 3000 2>/dev/null
-  daemon bcknobs "'$D/bin/bcknobs' --spawn ${2:-bc_perf} --node 3000"
+  daemon bcknobs "'$D/bin/bcknobs' --def ${2:-bc_perf} --spawn --node 3000"
   sleep 0.5; alive bcknobs || { cat "$RUN/bcknobs.log"; exit 1; }
   cat "$RUN/bcknobs.log"; echo "(bc log bcknobs to watch pickups)"
+  ;;
+ui)
+  alive scsynth || { echo "scsynth not running (bc start first)"; exit 1; }
+  alive bcknobs && kill "$(pid bcknobs)"
+  "$OSC" $PORT /n_free i 3000 2>/dev/null
+  "$D/bin/bcknobs" --def "${2:-bc_perf}" --spawn --display --node 3000 >"$RUN/bcknobs.log" 2>&1
   ;;
 status)
   printf 'scsynth: '; "$OSC" -w 500 $PORT /status "" || echo "not responding"
@@ -85,5 +93,5 @@ stop)
   restore_gov; rm -f /tmp/stay_awake; echo "stopped (cpu governor: $(cat $GOV))"
   ;;
 log) tail -n "${3:-40}" "$RUN/${2:-scsynth}.log" ;;
-*) sed -n '2,11p' "$0"; exit 2 ;;
+*) sed -n '2,13p' "$0"; exit 2 ;;
 esac
