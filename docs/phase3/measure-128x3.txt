@@ -1,0 +1,15 @@
+jackd: hw:0,0 48000 Hz, period 128 x 3  (latency 8 ms)
+running: jackd 11937, scsynth 11942
+idle (no synths)                   synths=0    avg=3.7    peak=3.8    MHz=1416  xruns=0
+bc_perf play=1 defaults            synths=1    avg=14.0   peak=14.1   MHz=1416  xruns=1
+bc_perf extremes                   synths=1    avg=15.1   peak=15.4   MHz=1416  xruns=1
+bc_perf freeze=1                   synths=1    avg=14.4   peak=14.6   MHz=1416  xruns=1
+bc_load x1                         synths=1    avg=7.4    peak=7.4    MHz=1416  xruns=1
+bc_load x5                         synths=5    avg=22.0   peak=22.0   MHz=1416  xruns=1
+bc_load x10                        synths=10   avg=38.4   peak=38.7   MHz=1416  xruns=1
+bc_load x20                        synths=20   avg=74.1   peak=74.8   MHz=1608  xruns=1
+bc_sine x25                        synths=25   avg=26.8   peak=27.0   MHz=1416  xruns=1
+bc_sine x50                        synths=50   avg=49.3   peak=49.3   MHz=1608  xruns=1
+bc_sine x100                       synths=100  avg=65.0   peak=65.4   MHz=1416  xruns=7
+bc_sine x150                       synths=150  avg=77.1   peak=77.9   MHz=1800  xruns=7
+stopped
