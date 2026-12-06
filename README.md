@@ -1,16 +1,16 @@
 # BrickCollider
 
 A standalone SuperCollider instrument on the TrimUI Brick (Allwinner A133, 4x Cortex-A53, Tina Linux / glibc 2.33, running NextUI).
-SuperCollider (`scsynth`) does all the audio. A minimal Rust/Ratatui screen with four sliders (FILTER, RESONANCE, DELAY, FEEDBACK), driven by the Brick's buttons, will control it over OSC.
+SuperCollider (`scsynth`) does all the audio. A minimal Rust UI on the Brick will show a 4x4 grid of parameters played from a 16-knob USB MIDI controller (14-bit CC), with PLAY/FREEZE/PAGE on the Brick's buttons, and will control scsynth over OSC.
 
 ## Status
 
 | Phase | State |
 |---|---|
 | 1. Hardware investigation | done: [docs/phase1-hardware.md](docs/phase1-hardware.md) |
-| 2. scsynth feasibility | in progress: Debian 11 `scsynth` + `jackd2` bundle built in CI |
-| 3. Audio proof (30 min stability, buffer sizes) | not started |
-| 4. Control UI (Rust, OSC) | not started; only after audio is proven |
+| 2. scsynth feasibility | done: native audio confirmed by ear: [docs/phase2-3-audio.md](docs/phase2-3-audio.md) |
+| 3. Audio proof | buffer sweep, load and governor tests done; 30-min stability run postponed |
+| 4. Control UI (Rust, MIDI knobs → OSC) | next; design in [docs/phase2-3-audio.md](docs/phase2-3-audio.md#phase-4-design-agreed-not-started) |
 
 ## How builds work
 

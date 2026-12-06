@@ -13,7 +13,7 @@ Date: 2026-12-06. Bundle: CI run 47701383189 (Debian 11 `supercollider-server` 3
 | Test tone (`bc_sine`, 440 Hz) | **audible (confirmed by ear)**; ALSA `RUNNING`, hardware pointer advancing at about 48,000 frames per second |
 | Memory | jackd about 126 MB RSS, scsynth about 122 MB; about 637 MB still available |
 
-## Phase 3: buffer sweep (done), stability run (partial)
+## Phase 3: buffer sweep (done), stability run (postponed)
 
 **One sine, 60 s per setting** (`sweep-1sine-60s.txt`): 0 xruns at every setting from 512x3 down to 32x3, except 2 at 64x3. scsynth CPU rises at small periods, from 4% at 512x3 to 13% at 32x3, because the server's block size equals the JACK period.
 
@@ -66,8 +66,18 @@ Same load both times: 128x3 (8 ms), tone + 100 sines, 5 minutes each (`phase3/go
 - **Clock policy:** resolved, see the section above. `--perf` gives about 3x the headroom.
 - One xrun per 45 s at 70–80% load: real headroom for an instrument is probably well below that.
 
+## Phase 4 design (agreed, not started)
+
+- **Input:** a USB MIDI controller with 16 absolute knobs ("OpenDeck | pico_pe", USB 1209:8472). The stock kernel sees it as ALSA card 1, `/dev/snd/midiC1D0`, sequencer client 20. The Brick's buttons do PLAY, FREEZE and PAGE, and the D-pad selects a cell for fine edits. There is no touchscreen.
+- **Screen:** a 4x4 grid mirroring the knobs, each cell showing the parameter name, value and an arc. PAGE switches between banks of 16.
+- **Flow:** the Rust UI reads MIDI CC and sends `/n_set` to scsynth. All parameter state stays in scsynth.
+- **Pickup (soft takeover):** after a page or patch change, a knob only takes control once it crosses the current value; until then its arc is shown dim.
+- **Parameter map:** names and defaults come from the loaded `.scsyndef`. An optional sidecar file (e.g. `bc_perf.map.toml`) sets which knob controls which parameter, plus range and curve. The default is the first 16 controls, 0..1 linear.
+- **14-bit knobs:** each knob sends a high-precision CC pair, MSB on CC n (0–31) and LSB on CC n+32, giving value = MSB×128 + LSB (0–16383). The UI pairs them (holds the MSB briefly waiting for its LSB, and reuses the last LSB if none arrives), applies a small deadband against low-bit jitter, sends `/n_set` only on real change at no more than about 100 messages/s per knob, and compares pickup on the 14-bit value with a tolerance. During the capture, check the order (MSB first?), whether an unchanged LSB is skipped, and whether it's NRPN instead (raw bytes `B0 63/62/06/26`).
+- **Practical issue:** the Brick has one USB-C port, so plugging in the controller drops adb over USB. Plan: switch to adb over WiFi first (`adb tcpip 5555`, then `adb connect <wlan0 ip>:5555`). The CC number for each knob is still unknown; capture it with `cat /dev/snd/midiC1D0` while turning knobs 1–16 in order.
+
 ## Next smallest experiments
 
-1. Run the 30-minute stability test at 128x3 when there's time: `scripts/phase3-soak.sh 30 128 3 50`.
+1. **Postponed (decided 2026-12-06):** the 30-minute stability test, `scripts/phase3-soak.sh 30 128 3 50 --perf`. Short runs so far: 2 min at 128x3 with 50 sines, and 5 min with 100 sines under each governor, all with 0 xruns.
 3. Later, once audio is stable: a **Rust MCP server on the Mac** (stdio transport) that talks OSC over WiFi straight to scsynth on the Brick (UDP 57110). There's no web editor and no sclang on the device. SynthDefs are built from a JSON graph by a Rust `.scsyndef` encoder and sent with `/d_recv`. The tools are just OSC (`/status`, `/g_queryTree`, `/n_set`, `/d_recv`, `/s_new` with replace, `/n_free`, crossfade), with guards for amplitude cap, node count and CPU. The device side only needs `bc start ... --net`, which binds scsynth to `0.0.0.0`. That opens unauthenticated OSC to the whole WiFi network, including commands that read and write files, so it's opt-in only, for trusted networks. (Supersedes the earlier "sclang on the Brick" experiment.) The same Mac-side server also listens for `/dirt/play` from Strudel (`@strudel/osc`) or rustel and translates it into timetagged scsynth bundles with about 0.25 s of lead; there's no SuperDirt on the Brick. Timetags are run against the Brick's system clock, so the Mac/Brick clock offset (both use NTP; the Brick runs `ntpd`) has to be measured first. Running rustel natively on the Brick is a future experiment only.
 2. Repeat the CPU measurement with the sclang-compiled `bc_load` and `bc_perf` (CI builds them once the workflow change is pushed). `bc_perf` is the actual Phase 4 patch, so its CPU use at 128x3 is the number that matters.
