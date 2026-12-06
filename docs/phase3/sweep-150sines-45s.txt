@@ -1,0 +1,4 @@
+setting  latency  xruns   avgCPU%   peakCPU%  synths note
+256x3    16ms     1       77.7818   85.0683  151   
+128x2    5ms      1       72.6981   73.2659  151   
+64x2     2ms      41      80.6229   85.585   151   

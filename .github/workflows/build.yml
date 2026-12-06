@@ -35,6 +35,17 @@ jobs:
       - name: Bundle
         run: bash scripts/bundle-debian.sh out/BrickCollider
 
+      - name: Compile SynthDefs with headless sclang (examples/tests/synthdefs.scd)
+        # Non-blocking until proven: the bundle already has the python-written bc_sine.
+        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            supercollider-language xvfb xauth
+          timeout 300 xvfb-run -a sclang examples/tests/synthdefs.scd "$PWD/out/BrickCollider/synthdefs"
+          ls -l out/BrickCollider/synthdefs
+
       - name: ABI check (glibc <= 2.33, GLIBCXX <= 3.4.28, aarch64)
         run: bash scripts/check-abi.sh $(find out -type f -name '*.so*') out/BrickCollider/bin/*
 

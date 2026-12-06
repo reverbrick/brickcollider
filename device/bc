@@ -10,6 +10,7 @@ RUN=/tmp/brickcollider; mkdir -p "$RUN"
 PORT=57110
 export LD_LIBRARY_PATH="$D/lib:/usr/lib:/lib"
 export JACK_DRIVER_DIR="$D/jack"
+export JACK_NO_AUDIO_RESERVATION=1   # no D-Bus session bus on the Brick
 export SC_JACK_DEFAULT_OUTPUTS="system:playback_1,system:playback_2"
 export SC_SYNTHDEF_PATH="$D/synthdefs"
 OSC="$D/bin/oscsend"
@@ -31,7 +32,7 @@ start)
   i=0; while [ $i -lt 30 ] && ! grep -q "ALSA: use" "$RUN/jackd.log" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
   alive jackd || { echo "jackd failed:"; cat "$RUN/jackd.log"; exit 1; }
   daemon scsynth "'$D/bin/scsynth' -u $PORT -i 0 -o 2 -R 0 -l 2 -U '$D/plugins'"
-  i=0; while [ $i -lt 50 ]; do "$OSC" -w 200 $PORT /status >/dev/null 2>&1 && break; i=$((i+1)); done
+  i=0; while [ $i -lt 50 ]; do "$OSC" -w 200 $PORT /status "" >/dev/null 2>&1 && break; i=$((i+1)); done
   alive scsynth || { echo "scsynth failed:"; cat "$RUN/scsynth.log"; exit 1; }
   "$OSC" $PORT /d_loadDir s "$D/synthdefs"; sleep 0.3
   echo "running: jackd $(pid jackd), scsynth $(pid scsynth)"
@@ -43,7 +44,7 @@ tone)
   ;;
 silence) "$OSC" $PORT /n_free i 1000 ;;
 status)
-  printf 'scsynth: '; "$OSC" -w 500 $PORT /status || echo "not responding"
+  printf 'scsynth: '; "$OSC" -w 500 $PORT /status "" || echo "not responding"
   echo "  (/status.reply unused ugens synths groups defs avgCPU% peakCPU% nomSR actualSR)"
   for n in jackd scsynth; do
     p=$(pid $n); if alive $n; then

@@ -31,6 +31,9 @@ static void print_reply(const char *b, ssize_t len) {
         uint32_t v; memcpy(&v, b + n, 4); v = ntohl(v);
         if (*tt == 'i') { printf(" %d", (int32_t)v); n += 4; }
         else if (*tt == 'f') { float f; memcpy(&f, &v, 4); printf(" %g", f); n += 4; }
+        else if (*tt == 'd' && n + 8 <= (size_t)len) {
+            uint64_t u = ((uint64_t)v << 32); uint32_t lo; memcpy(&lo, b + n + 4, 4);
+            u |= ntohl(lo); double d; memcpy(&d, &u, 8); printf(" %g", d); n += 8; }
         else if (*tt == 's') { printf(" %s", b + n); n = (n + strlen(b + n) + 4) & ~3u; }
         else break;
     }
@@ -43,7 +46,8 @@ int main(int argc, char **argv) {
     if (argc - a < 2) { fprintf(stderr, "usage: oscsend [-w ms] port /addr [types args...]\n"); return 2; }
     int port = atoi(argv[a]); const char *addr = argv[a + 1];
     const char *types = argc - a > 2 ? argv[a + 2] : "";
-    if ((int)strlen(types) != argc - a - 3) { fprintf(stderr, "type/arg count mismatch\n"); return 2; }
+    int nargs = argc - a - 3 < 0 ? 0 : argc - a - 3;
+    if ((int)strlen(types) != nargs) { fprintf(stderr, "type/arg count mismatch\n"); return 2; }
 
     char buf[2048], tt[64] = ","; size_t n = 0;
     strncat(tt, types, sizeof tt - 2);
