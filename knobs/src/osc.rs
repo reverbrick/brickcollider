@@ -41,7 +41,7 @@ pub fn bundle(msgs: &[Vec<u8>]) -> Vec<u8> {
 mod tests {
     #[test] fn encoding() {
         let m = super::msg("/n_set", &[super::Arg::I(3000), super::Arg::S("filter"), super::Arg::F(0.5)]);
-        assert_eq!(&m[..8], b"/n_set\0\0"); assert_eq!(&m[8..12], b",isf"); assert_eq!(m.len(), 28);
+        assert_eq!(&m[..8], b"/n_set\0\0"); assert_eq!(&m[8..12], b",isf"); assert_eq!(m.len(), 32); // 8 addr + 8 tags + 4 + 8 "filter" + 4
     }
     #[test] fn blob_and_bundle() {
         let m = super::msg("/x", &[super::Arg::B(&[1, 2, 3])]);
