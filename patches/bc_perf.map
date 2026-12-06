@@ -1,0 +1,26 @@
+# bc_perf layout. Knobs 1-16 = page 1, 17-32 = page 2 (L1/R1 switch pages).
+# name:step shows REST / TIE / the note; name:scale shows the scale name.
+# The @ lines define the step decoding. bc_perf.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played.
+@root 48
+@octaves 2
+@rest 0.03
+@tie 0.97
+@scale MAJOR 0 2 4 5 7 9 11
+@scale MINOR 0 2 3 5 7 8 10
+@scale MAJPENT 0 2 4 7 9
+@scale MINPENT 0 3 5 7 10
+@scale DORIAN 0 2 3 5 7 9 10
+@scale CHROMA 0 1 2 3 4 5 6 7 8 9 10 11
+
+filter resonance delay feedback
+amp tempo scale:scale -
+- - - -
+- - - -
+
+s1:step s2:step s3:step s4:step
+s5:step s6:step s7:step s8:step
+s9:step s10:step s11:step s12:step
+s13:step s14:step s15:step s16:step
+
+b1=play b2=freeze

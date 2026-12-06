@@ -37,11 +37,36 @@ pub fn bundle(msgs: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
+/// If `msg` is an OSC message to `addr`, its last argument as a float (f or i).
+pub fn parse_last_float(msg: &[u8], addr: &str) -> Option<f32> {
+    let str_end = |from: usize| msg.get(from..)?.iter().position(|&b| b == 0).map(|p| from + p);
+    let a_end = str_end(0)?;
+    if &msg[..a_end] != addr.as_bytes() { return None; }
+    let t0 = (a_end + 4) & !3;
+    let t_end = str_end(t0)?;
+    let tags = msg.get(t0..t_end)?;
+    if tags.first() != Some(&b',') { return None; }
+    let mut p = (t_end + 4) & !3;
+    let mut last = None;
+    for &t in &tags[1..] {
+        let w: [u8; 4] = msg.get(p..p + 4)?.try_into().ok()?;
+        match t { b'f' => last = Some(f32::from_be_bytes(w)), b'i' => last = Some(i32::from_be_bytes(w) as f32), _ => return None }
+        p += 4;
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     #[test] fn encoding() {
         let m = super::msg("/n_set", &[super::Arg::I(3000), super::Arg::S("filter"), super::Arg::F(0.5)]);
         assert_eq!(&m[..8], b"/n_set\0\0"); assert_eq!(&m[8..12], b",isf"); assert_eq!(m.len(), 32); // 8 addr + 8 tags + 4 + 8 "filter" + 4
+    }
+    #[test] fn parse_reply() {
+        let m = super::msg("/step", &[super::Arg::I(3001), super::Arg::I(-1), super::Arg::F(7.0)]);
+        assert_eq!(super::parse_last_float(&m, "/step"), Some(7.0));
+        assert_eq!(super::parse_last_float(&m, "/stop"), None);
+        assert_eq!(super::parse_last_float(b"/step", "/step"), None);
     }
     #[test] fn blob_and_bundle() {
         let m = super::msg("/x", &[super::Arg::B(&[1, 2, 3])]);

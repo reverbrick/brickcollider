@@ -54,16 +54,16 @@ fn watch_key(dir: &std::path::Path, fallback: &str) -> (String, Option<std::time
 }
 
 /// New params from a layout, keeping the current value of any control with the same name.
-fn build_params(layout: Vec<Option<(String, f32)>>, old: &[Option<Param>], now: Instant) -> Vec<Option<Param>> {
-    layout.into_iter().map(|p| p.map(|(name, def)| {
-        let value = old.iter().flatten().find(|o| o.name == name).map_or(def, |o| o.value);
-        Param { name, value, dirty: false, last_sent: now }
+fn build_params(layout: Vec<Option<synthdef::KnobMap>>, old: &[Option<Param>], now: Instant) -> Vec<Option<Param>> {
+    layout.into_iter().map(|p| p.map(|k| {
+        let value = old.iter().flatten().find(|o| o.name == k.name).map_or(k.default, |o| o.value);
+        Param { name: k.name, value, hint: k.hint, dirty: false, last_sent: now }
     })).collect()
 }
 
-enum Ev { Bytes(Vec<u8>), Midi(Option<String>), Pad(u16, i32) }
+enum Ev { Bytes(Vec<u8>), Midi(Option<String>), Pad(u16, i32), Step(usize) }
 
-struct Param { name: String, value: f32, dirty: bool, last_sent: Instant }
+struct Param { name: String, value: f32, hint: synthdef::Hint, dirty: bool, last_sent: Instant }
 
 #[derive(Clone, Copy, Default)]
 struct Knob { raw: Option<u16>, picked: bool }
@@ -78,6 +78,8 @@ struct State {
     page: usize,
     pages: usize,
     midi: Option<String>,
+    music: synthdef::Music,
+    step: Option<usize>, // playing step from the synth's /step replies
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -93,6 +95,20 @@ fn build_buttons(maps: Vec<synthdef::ButtonMap>, old: &[Btn], spawn: bool) -> Ve
 }
 
 impl State {
+    /// Slot of the knob showing sequencer step `i` (the i-th `:step` control).
+    fn step_slot(&self, i: usize) -> Option<usize> {
+        self.params.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.hint == synthdef::Hint::Step)).nth(i).map(|(slot, _)| slot)
+    }
+    fn label(&self, p: &Param) -> String {
+        match p.hint {
+            synthdef::Hint::Value => format!("{:.3}", p.value),
+            synthdef::Hint::Scale => self.music.scale_name(p.value).to_string(),
+            synthdef::Hint::Step => {
+                let scale = self.params.iter().flatten().find(|p| p.hint == synthdef::Hint::Scale).map_or(0.0, |p| p.value);
+                self.music.step_label(p.value, scale)
+            }
+        }
+    }
     fn slot(&self, k: usize) -> usize { self.page * 16 + k }
     fn param(&self, k: usize) -> Option<&Param> { self.params.get(self.slot(k)).and_then(|p| p.as_ref()) }
 }
@@ -148,6 +164,7 @@ const GREEN: u32 = 0xFF3CD070;
 const CYAN: u32 = 0xFF40C8F0;
 const RED: u32 = 0xFFF05050;
 const HEADER_H: usize = 48;
+const PLAYING: u32 = 0xFF3CD070;
 
 fn draw_header(fb: &mut fb::Fb, s: &State) {
     fb.rect(0, 0, fb.w, HEADER_H, BG);
@@ -173,10 +190,14 @@ fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
         return;
     };
     let kn = s.knobs[k];
+    let playing = s.step.and_then(|i| s.step_slot(i)) == Some(s.slot(k));
+    if playing { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, PLAYING); } // playing-step marker: green frame
     fb.rect(ix, iy, iw, ih, CELL);
     let name: String = p.name.chars().take((iw - 24) / 18).collect();
     fb.text(ix + 12, iy + 12, 3, NAME, &name);
-    fb.text(ix + 12, iy + 52, 6, VALUE, &format!("{:.3}", p.value));
+    let label = s.label(p);
+    let scale = if label.chars().count() > 6 { 5 } else { 6 };
+    fb.text(ix + 12, iy + 52, scale, VALUE, &label);
     let (bx, by, bw, bh) = (ix + 12, iy + ih - 40, iw - 24, 24);
     fb.rect(bx, by, bw, bh, BAR_BG);
     fb.rect(bx, by, (p.value.clamp(0.0, 1.0) * bw as f32) as usize, bh, if kn.picked { BAR } else { BAR_WAIT });
@@ -215,13 +236,14 @@ fn main() {
         def: sd.name.clone(),
         params: build_params(layout.knobs, &[], now),
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0, pages,
-        midi: None,
+        midi: None, music: layout.music, step: None,
     };
     let names: Vec<&str> = s.params.iter().map(|p| p.as_ref().map_or("-", |p| p.name.as_str())).collect();
     println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, pages, names.join(" "), button_names(&s));
 
     let sock = UdpSocket::bind("127.0.0.1:0").expect("udp bind");
     let target = format!("127.0.0.1:{port}");
+    let reply_sock = sock.try_clone().expect("udp clone");
     let send = |m: Vec<u8>| { let _ = sock.send_to(&m, &target); };
     if spawn {
         // scsynth on its own has only the root group 0: make the default group 1
@@ -243,6 +265,14 @@ fn main() {
 
     let (tx, rx) = mpsc::channel::<Ev>();
     { let tx = tx.clone(); std::thread::spawn(move || midi_thread(dev, tx)); }
+    // replies from scsynth: /step <node> <id> <step> from SendReply (after /notify 1)
+    send(osc::msg("/notify", &[Arg::I(1)]));
+    { let tx = tx.clone(); std::thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = reply_sock.recv(&mut buf) {
+            if let Some(v) = osc::parse_last_float(&buf[..n], "/step") { if tx.send(Ev::Step(v.max(0.0) as usize)).is_err() { return; } }
+        }
+    }); }
 
     let mut fbuf = None;
     if display {
@@ -269,6 +299,14 @@ fn main() {
             Ok(Ev::Bytes(bytes)) => {
                 for b in bytes { parser.feed(b, &mut midi_ev); }
                 last_bytes = Instant::now();
+            }
+            Ok(Ev::Step(i)) => {
+                if s.step != Some(i) {
+                    for slot in [s.step.and_then(|i| s.step_slot(i)), s.step_slot(i)].into_iter().flatten() {
+                        if slot / 16 == s.page { cells_dirty[slot % 16] = true; }
+                    }
+                    s.step = Some(i);
+                }
             }
             Ok(Ev::Midi(d)) => {
                 println!("{}", d.as_deref().map_or("MIDI disconnected".into(), |d| format!("MIDI {d}")));
@@ -317,9 +355,11 @@ fn main() {
                         }
                         if kn.picked { p.value = pos; p.dirty = true; }
                     }
+                    let relabel = s.params.get(slot).and_then(|p| p.as_ref()).is_some_and(|p| p.hint == synthdef::Hint::Scale);
                     kn.raw = Some(raw);
                     s.knobs[k] = kn;
                     cells_dirty[k] = true;
+                    if relabel { cells_dirty = [true; 16]; } // step cells show notes of the new scale
                 }
                 midi::Ev::Button(cc, down) => {
                     let n = cc as usize + 1;
@@ -356,6 +396,7 @@ fn main() {
                     Ok((sd, layout)) => {
                         let old_names: Vec<Option<String>> = (0..s.params.len()).map(|i| s.params[i].as_ref().map(|p| p.name.clone())).collect();
                         s.params = build_params(layout.knobs, &s.params, now);
+                        s.music = layout.music; s.step = None;
                         s.buttons = build_buttons(layout.buttons, &s.buttons, true);
                         s.def = sd.name.clone();
                         s.pages = s.params.len().div_ceil(16).max(1);

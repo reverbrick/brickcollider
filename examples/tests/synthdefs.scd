@@ -35,25 +35,8 @@ SynthDef(\bc_fbdelay, { |out = 0, freq = 220, amp = 0.1, time = 0.3, fb = 0.6|
 	Out.ar(out, (sig * amp).tanh);
 }).writeDefFile(dir);
 
-// Phase 4 performance patch: the four sliders as named controls, plus play and freeze.
-// All state lives in scsynth; the UI only sends /n_set with these names.
-SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0,
-	filter = 0.5, resonance = 0.2, delay = 0.3, feedback = 0.4|
-	var trig = Impulse.kr(4) * play;
-	var note = Demand.kr(trig, 0, Dseq([0, 3, 7, 10, 12, 10, 7, 3], inf));
-	var src = Saw.ar((48 + note).midicps * [1, 1.005]).sum
-		* EnvGen.kr(Env.perc(0.005, 0.25), trig);
-	var cutoff = filter.linexp(0, 1, 80, 12000).lag(0.05);
-	var rq = resonance.linlin(0, 1, 1.0, 0.05).lag(0.05);
-	var wet, in = LocalIn.ar(2);
-	src = RLPF.ar(src, cutoff, rq);
-	// freeze: hold the delay loop (no new input, feedback at about 1)
-	wet = DelayC.ar(src * (1 - freeze) + (in * Select.kr(freeze, [feedback.clip(0, 0.95), 0.999])),
-		2, delay.linexp(0, 1, 0.02, 1.5).lag(0.2));
-	wet = LeakDC.ar(wet);
-	LocalOut.ar(wet.reverse);
-	Out.ar(out, ((src + wet) * amp).tanh);
-}).writeDefFile(dir);
+// bc_perf moved to patches/bc_perf.scd (with its knob map).
+
 
 ("wrote SynthDefs to " ++ dir).postln;
 0.exit;
