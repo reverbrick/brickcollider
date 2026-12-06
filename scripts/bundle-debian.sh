@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Phase 2, route A: package Debian 11 (bullseye) arm64 scsynth + jackd2 for the Brick.
+# Runs inside debian:bullseye (CI) after: apt-get install supercollider-server jackd2 gcc python3
+#   scripts/bundle-debian.sh <outdir>      e.g. out/BrickCollider
+#
+# Layout written (SD card is exFAT: no symlinks, so libs are copied under their soname):
+#   bin/   scsynth jackd oscsend        lib/   bundled shared libs
+#   plugins/  scsynth UGen plugins      jack/  jackd ALSA driver
+#   synthdefs/  bc_sine.scsyndef        bc     on-device control script
+set -euo pipefail
+OUT=${1:?usage: bundle-debian.sh <outdir>}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+MA=aarch64-linux-gnu
+rm -rf "$OUT"; mkdir -p "$OUT"/{bin,lib,plugins,jack,synthdefs}
+
+cp /usr/bin/scsynth /usr/bin/jackd "$OUT/bin/"
+cp /usr/lib/SuperCollider/plugins/*.so "$OUT/plugins/"
+cp /usr/lib/$MA/jack/jack_alsa.so "$OUT/jack/"
+
+# Tiny helpers: OSC sender (no sclang/python on the Brick) and a test SynthDef
+gcc -O2 -Wall -o "$OUT/bin/oscsend" "$ROOT/tools/oscsend.c"
+python3 "$ROOT/tools/mksynthdef.py" "$OUT/synthdefs"
+cp "$ROOT/device/bc" "$OUT/bc"
+
+# Libraries the Brick already has (and must use: glibc family, C++ runtime,
+# ALSA so the system asound.conf applies, udev to match the running udevd).
+KEEP_SYSTEM='^(ld-linux-aarch64|libc|libm|libdl|libpthread|librt|libresolv|libutil|libstdc\+\+|libgcc_s|libasound|libudev)\.so'
+
+# Collect transitive deps of every ELF we ship (ldd resolves recursively)
+for f in "$OUT"/bin/* "$OUT"/plugins/*.so "$OUT"/jack/*.so; do
+  ldd "$f" | awk '/=> \//{print $1, $3}'
+done | sort -u | while read -r soname path; do
+  if [[ $soname =~ $KEEP_SYSTEM ]]; then continue; fi
+  [ -e "$OUT/lib/$soname" ] || cp -L "$path" "$OUT/lib/$soname"
+done
+
+# Use the Brick's system copies, never bundled ones (belt and braces)
+find "$OUT/lib" -regextype posix-extended -regex ".*/($KEEP_SYSTEM).*" -delete 2>/dev/null || true
+
+{
+  echo "BrickCollider bundle (Debian 11 packages)"
+  echo "built: $(date -u +%FT%TZ)  commit: ${GITHUB_SHA:-local}"
+  dpkg-query -W -f='${Package} ${Version}\n' supercollider-server jackd2 libjack-jackd2-0
+  echo "system libs expected on device: glibc>=2.31 libstdc++(GLIBCXX_3.4.28) libasound.so.2 libudev.so.1"
+} > "$OUT/VERSION.txt"
+
+du -sh "$OUT"; ls -l "$OUT/lib"

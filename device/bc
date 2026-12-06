@@ -1,0 +1,64 @@
+#!/bin/sh
+# BrickCollider on-device control (busybox sh). Lives in the bundle root.
+#   bc start [period] [nperiods] [rate]   jackd on hw:0,0 + scsynth (default 256 3 48000)
+#   bc tone [freq] [amp]                  start/replace test sine (node 1000)
+#   bc silence                            free the test sine
+#   bc status                             scsynth /status, processes, CPU, memory
+#   bc stop                               stop scsynth and jackd
+D=$(cd "$(dirname "$0")" && pwd)
+RUN=/tmp/brickcollider; mkdir -p "$RUN"
+PORT=57110
+export LD_LIBRARY_PATH="$D/lib:/usr/lib:/lib"
+export JACK_DRIVER_DIR="$D/jack"
+export SC_JACK_DEFAULT_OUTPUTS="system:playback_1,system:playback_2"
+export SC_SYNTHDEF_PATH="$D/synthdefs"
+OSC="$D/bin/oscsend"
+
+daemon() { # name, command...
+  name=$1; shift
+  start-stop-daemon -S -b -m -p "$RUN/$name.pid" -x /bin/sh -- -c "exec $* >'$RUN/$name.log' 2>&1"
+}
+alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+pid() { cat "$RUN/$1.pid" 2>/dev/null; }
+
+case "$1" in
+start)
+  P=${2:-256}; N=${3:-3}; R=${4:-48000}
+  alive jackd && { echo "already running (bc stop first)"; exit 1; }
+  echo 1 > /tmp/stay_awake   # NextUI convention: no auto-sleep while audio runs
+  echo "jackd: hw:0,0 ${R} Hz, period $P x $N  (latency $(( P * N * 1000 / R )) ms)"
+  daemon jackd "'$D/bin/jackd' -R -P 70 -t 2000 -d alsa -P hw:0,0 -r $R -p $P -n $N -o 2"
+  i=0; while [ $i -lt 30 ] && ! grep -q "ALSA: use" "$RUN/jackd.log" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  alive jackd || { echo "jackd failed:"; cat "$RUN/jackd.log"; exit 1; }
+  daemon scsynth "'$D/bin/scsynth' -u $PORT -i 0 -o 2 -R 0 -l 2 -U '$D/plugins'"
+  i=0; while [ $i -lt 50 ]; do "$OSC" -w 200 $PORT /status >/dev/null 2>&1 && break; i=$((i+1)); done
+  alive scsynth || { echo "scsynth failed:"; cat "$RUN/scsynth.log"; exit 1; }
+  "$OSC" $PORT /d_loadDir s "$D/synthdefs"; sleep 0.3
+  echo "running: jackd $(pid jackd), scsynth $(pid scsynth)"
+  ;;
+tone)
+  "$OSC" $PORT /n_free i 1000 2>/dev/null
+  "$OSC" $PORT /s_new siiisfsf bc_sine 1000 0 0 freq "${2:-440}" amp "${3:-0.1}"
+  echo "tone ${2:-440} Hz amp ${3:-0.1}"
+  ;;
+silence) "$OSC" $PORT /n_free i 1000 ;;
+status)
+  printf 'scsynth: '; "$OSC" -w 500 $PORT /status || echo "not responding"
+  echo "  (/status.reply unused ugens synths groups defs avgCPU% peakCPU% nomSR actualSR)"
+  for n in jackd scsynth; do
+    p=$(pid $n); if alive $n; then
+      echo "$n pid $p  $(grep -E 'VmRSS' /proc/$p/status | tr -s ' \t' ' ')  threads $(ls /proc/$p/task | wc -l)"
+    else echo "$n: not running"; fi
+  done
+  top -b -n 1 | head -4 | tail -3
+  grep -h . /sys/class/thermal/thermal_zone0/temp /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null | tr '\n' ' '; echo "(cpu temp m°C, cpu kHz)"
+  grep -iE "xrun|error" "$RUN/jackd.log" 2>/dev/null | tail -5
+  ;;
+stop)
+  for n in scsynth jackd; do alive $n && kill "$(pid $n)"; done; sleep 1
+  for n in scsynth jackd; do alive $n && kill -9 "$(pid $n)"; rm -f "$RUN/$n.pid"; done
+  rm -f /tmp/stay_awake; echo stopped
+  ;;
+log) tail -n "${3:-40}" "$RUN/${2:-scsynth}.log" ;;
+*) sed -n '2,8p' "$0"; exit 2 ;;
+esac

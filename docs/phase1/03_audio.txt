@@ -1,0 +1,242 @@
+## /proc/asound/cards
+ 0 [audiocodec     ]: audiocodec - audiocodec
+                      audiocodec
+## /proc/asound/devices
+  0: [ 0]   : control
+  1:        : sequencer
+ 16: [ 0- 0]: digital audio playback
+ 24: [ 0- 0]: digital audio capture
+ 33:        : timer
+## /proc/asound/pcm
+00-00: SUNXI-CODEC sun50iw10codec-0 :  : playback 1 : capture 1
+## /dev/snd
+drwxr-xr-x    2 root     root            60 Dec  6 21:41 [1;34mby-path[0m
+crw-rw----    1 root     audio     116,   0 Dec  6 21:41 [1;35mcontrolC0[0m
+crw-rw----    1 root     audio     116,  24 Dec  6 21:41 [1;35mpcmC0D0c[0m
+crw-rw----    1 root     audio     116,  16 Dec  6 21:41 [1;35mpcmC0D0p[0m
+crw-rw----    1 root     audio     116,   1 Dec  6 21:41 [1;35mseq[0m
+crw-rw----    1 root     audio     116,  33 Dec  6 21:41 [1;35mtimer[0m
+## pcm0p info
+card: 0
+device: 0
+subdevice: 0
+stream: PLAYBACK
+id: SUNXI-CODEC sun50iw10codec-0
+name: 
+subname: subdevice #0
+class: 0
+subclass: 0
+subdevices_count: 1
+subdevices_avail: 1
+## pcm0p sub0 hw_params (idle?)
+closed
+closed
+## pcm0c info
+card: 0
+device: 0
+subdevice: 0
+stream: CAPTURE
+id: SUNXI-CODEC sun50iw10codec-0
+name: 
+subname: subdevice #0
+class: 0
+## /etc/asound.conf
+
+# A133
+# audiocodec
+# ac107
+
+ctl.!default {
+    type hw
+    card audiocodec
+}
+
+pcm.!default {
+    type asym
+    playback.pcm "Playback"
+    capture.pcm "Capture"
+}
+
+pcm.Playback {
+    type plug
+    slave.pcm {
+        type softvol
+        slave.pcm PlaybackDmix
+        control {
+            name "Soft Volume Master"
+            card audiocodec
+        }
+        min_dB -51.0
+        max_dB 0.0
+        resolution 256
+    }
+}
+
+pcm.PlaybackDmix {
+    type plug
+    slave.pcm {
+        type dmix
+        ipc_key 1111
+        ipc_perm 0666
+        slave {
+            pcm "hw:audiocodec,0"
+            format S16_LE
+            rate 48000
+            period_size 2048
+            buffer_size 8192
+            periods 4
+        }
+    }
+}
+
+pcm.Capture {
+    type hw
+    card audiocodec
+}
+
+pcm.CaptureAc107 {
+    type hw
+    card sndac10710036
+}
+
+pcm.CaptureDsnoop {
+    type plug
+    slave.pcm {
+        type dsnoop
+        ipc_key 1111
+        ipc_perm 0666
+        slave {
+            pcm "hw:sndac10710036"
+            format S16_LE
+            rate 48000
+            period_size 1024
+            periods 4
+        }
+    }
+}
+
+pcm.PlaybackHpoutSpeaker {
+    type hooks
+    slave.pcm "PlaybackDmix"
+    hooks.0 {
+        type ctl_elems
+        hook_args [
+            {
+                name "HpSpeaker Switch"
+                optional true
+                value 1
+            }
+        ]
+    }
+}
+
+pcm.PlaybackLineoutSpeaker {
+    type hooks
+    slave.pcm "PlaybackDmix"
+    hooks.0 {
+        type ctl_elems
+        hook_args [
+            {
+                name "LINEOUT Output Select"
+                optional true
+                value 1
+            }
+            {
+                name "LINEOUT Switch"
+                optional true
+                value 1
+            }
+            {
+                name "LINEOUT volume"
+                optional true
+                value 20
+            }
+        ]
+    }
+}
+
+pcm.CaptureMic {
+    type hooks
+    slave.pcm "CaptureAc107"
+    hooks.0 {
+        type ctl_elems
+        hook_args [
+            {
+                name "Channel 1 PGA Gain"
+                optional true
+                value 20
+            }
+            {
+                name "Channel 2 PGA Gain"
+                optional true
+                value 20
+            }
+        ]
+    }
+}
+
+pcm.CaptureReference {
+    type hooks
+    slave.pcm "Capture"
+    hooks.0 {
+        type ctl_elems
+        hook_args [
+            {
+                name "ADCL Input MIC1 Boost Switch"
+                optional true
+                value 1
+            }
+            {
+                name "ADCR Input MIC2 Boost Switch"
+                optional true
+                value 1
+            }
+            {
+                name "MIC1 gain volume"
+                optional true
+                value 0
+            }
+            {
+                name "MIC2 gain volume"
+                optional true
+                value 0
+            }
+        ]
+    }
+}
+
+pcm.CaptureAec {
+    type plug
+    slave.pcm {
+        type multi
+        slaves {
+            a { pcm "CaptureMic" channels 2 }
+            b { pcm "CaptureReference" channels 2 }
+        }
+        bindings {
+            0 { slave a channel 0 }
+            1 { slave a channel 1 }
+            2 { slave b channel 0 }
+            3 { slave b channel 1 }
+        }
+    }
+    ttable.0.0 1
+    ttable.1.1 1
+    ttable.2.2 1
+    ttable.3.3 1
+}
+## ~/.asoundrc
+## alsa tools
+aplay: /usr/bin/aplay
+arecord: /usr/bin/arecord
+amixer: /usr/bin/amixer
+alsactl: /usr/sbin/alsactl
+speaker-test: -
+alsaloop: -
+## libasound
+lrwxrwxrwx    1 root     root            18 Nov 26  2025 [1;36m/usr/lib/libasound.so.2[0m -> [1;32mlibasound.so.2.0.0[0m
+-rwxr-xr-x    1 root     root       1053152 Nov 26  2025 [1;32m/usr/lib/libasound.so.2.0.0[0m
+## alsa conf dir
+[0;0malsa.conf[0m    [1;34malsa.conf.d[0m  [1;34mcards[0m        [1;34minit[0m         [1;34mpcm[0m
+## pulse/jack?
+## audio users (fuser)

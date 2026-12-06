@@ -1,0 +1,245 @@
+## /proc/meminfo (head)
+MemTotal:         998332 kB
+MemFree:          699800 kB
+MemAvailable:     793688 kB
+Buffers:           18080 kB
+Cached:            66256 kB
+SwapCached:            0 kB
+SwapCached:            0 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+CmaTotal:          65536 kB
+CmaFree:           63168 kB
+## free
+             total       used       free     shared    buffers     cached
+Mem:        998332     298532     699800        248      18080      66256
+-/+ buffers/cache:     214196     784136
+Swap:            0          0          0
+## df -h
+Filesystem                Size      Used Available Use% Mounted on
+/dev/root               525.3M    437.1M     77.4M  85% /rom
+devtmpfs                455.2M         0    455.2M   0% /dev
+tmpfs                   487.5M    248.0K    487.2M   0% /tmp
+/dev/by-name/rootfs_data
+                          1.9G     25.7M      1.9G   1% /overlay
+overlayfs:/overlay        1.9G     25.7M      1.9G   1% /
+/dev/by-name/UDISK        4.5G      9.3M      4.4G   0% /mnt/UDISK
+/dev/mmcblk1p1           55.1G      7.0G     48.1G  13% /mnt/SDCARD
+## mount (sd/root/tmp)
+tmpfs on /tmp type tmpfs (rw,nosuid,nodev,noatime)
+/dev/by-name/rootfs_data on /overlay type ext4 (rw,sync,relatime,data=ordered)
+overlayfs:/overlay on / type overlay (rw,noatime,lowerdir=/,upperdir=/overlay/upper,workdir=/overlay/work)
+/dev/mmcblk1p1 on /mnt/SDCARD type exfat (rw,relatime,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro)
+## writable? (test only, no create)
+/ writable
+/usr writable
+/etc writable
+/tmp writable
+/mnt/SDCARD writable
+## init / boot chain
+-rwxr-xr-x    1 root     root         75848 Nov 26  2025 [1;32m/sbin/init[0m
+adbd
+avahi-daemon
+boot
+cron
+dbus
+dnsmasq
+done
+fontconfig
+fstab
+hciattach
+log
+mtp
+network
+ntpd
+runtrimui
+sshd
+sysctl
+sysfixtime
+sysntpd
+system
+udev
+umount
+wpa_supplicant
+K50sshd
+K80udev
+K89log
+K90hciattach
+K90network
+K90sysfixtime
+K98boot
+K98wpa_supplicant
+K99adbd
+K99dbus
+K99mtp
+K99umount
+S00sysfixtime
+S10boot
+S10dbus
+S10system
+S11sysctl
+S12log
+S20network
+S40fstab
+S50cron
+S50fontconfig
+S50sshd
+S60dnsmasq
+S61avahi-daemon
+S80adbd
+S80hciattach
+S80udev
+S95done
+S96wpa_supplicant
+S98mtp
+S98sysntpd
+S99runtrimui
+## process list
+  PID USER       VSZ STAT COMMAND
+    1 root      3432 S    /sbin/procd
+    2 root         0 SW   [kthreadd]
+    3 root         0 SW   [kworker/0:0]
+    4 root         0 SW<  [kworker/0:0H]
+    5 root         0 SW   [kworker/u8:0]
+    6 root         0 SW   [ksoftirqd/0]
+    7 root         0 SW   [rcu_preempt]
+    8 root         0 SW   [rcu_sched]
+    9 root         0 SW   [rcu_bh]
+   10 root         0 SW   [migration/0]
+   11 root         0 SW<  [lru-add-drain]
+   12 root         0 SW   [cpuhp/0]
+   13 root         0 SW   [cpuhp/1]
+   14 root         0 SW   [migration/1]
+   15 root         0 SW   [ksoftirqd/1]
+   16 root         0 SW   [kworker/1:0]
+   17 root         0 SW<  [kworker/1:0H]
+   18 root         0 SW   [cpuhp/2]
+   19 root         0 SW   [migration/2]
+   20 root         0 SW   [ksoftirqd/2]
+   21 root         0 SW   [kworker/2:0]
+   22 root         0 SW<  [kworker/2:0H]
+   23 root         0 SW   [cpuhp/3]
+   24 root         0 SW   [migration/3]
+   25 root         0 SW   [ksoftirqd/3]
+   26 root         0 SW   [kworker/3:0]
+   27 root         0 SW<  [kworker/3:0H]
+   28 root         0 SW   [kdevtmpfs]
+   29 root         0 SW   [kworker/u8:1]
+   40 root         0 SW   [kworker/u8:2]
+  272 root         0 SW   [kworker/u8:3]
+  401 root         0 SW   [oom_reaper]
+  402 root         0 SW<  [writeback]
+  404 root         0 SW   [kcompactd0]
+  405 root         0 SW<  [crypto]
+  406 root         0 SW<  [bioset]
+  408 root         0 SW<  [kblockd]
+  440 root         0 SW   [irq/379-axp2202]
+  487 root         0 SW   [kworker/0:1]
+  514 root         0 SW   [sys_user]
+  527 root         0 SW<  [cfg80211]
+  532 root         0 SW<  [watchdogd]
+  632 root         0 SW   [kswapd0]
+  633 root         0 SW<  [vmstat]
+  737 root         0 SW<  [SquashFS read w]
+  862 root         0 DW   [ledc daemon]
+  869 root         0 SW   [vsync proc 0]
+  870 root         0 SW   [vsync proc 1]
+  872 root         0 SW   [kworker/3:1]
+  913 root         0 SW   [kworker/2:1]
+  918 root         0 SW<  [bioset]
+  919 root         0 SW<  [bioset]
+  920 root         0 SW<  [bioset]
+  921 root         0 SW<  [bioset]
+  922 root         0 SW<  [bioset]
+  923 root         0 SW<  [bioset]
+  924 root         0 SW<  [bioset]
+  925 root         0 SW<  [bioset]
+  926 root         0 SW<  [bioset]
+  927 root         0 SW<  [bioset]
+  928 root         0 SW<  [bioset]
+  929 root         0 SW<  [bioset]
+  930 root         0 SW<  [bioset]
+  931 root         0 SW<  [bioset]
+  932 root         0 SW<  [bioset]
+  933 root         0 SW<  [bioset]
+  967 root         0 SW<  [bioset]
+  970 root         0 SW<  [bioset]
+  973 root         0 SW<  [bioset]
+  976 root         0 SW<  [bioset]
+  979 root         0 SW<  [bioset]
+  982 root         0 SW<  [bioset]
+  985 root         0 SW<  [bioset]
+  988 root         0 SW<  [bioset]
+ 1086 root         0 SW<  [btudpwork]
+ 1087 root         0 SW<  [btfwwork]
+ 1089 root         0 SW   [kworker/1:1]
+ 1090 root         0 SW   [cfinteractive]
+ 1097 root         0 SW   [irq/362-sunxi-m]
+ 1100 root         0 SW<  [bioset]
+ 1101 root         0 SW   [mmcqd/0]
+ 1102 root         0 SW<  [bioset]
+ 1103 root         0 SW   [mmcqd/0boot0]
+ 1104 root         0 SW<  [bioset]
+ 1105 root         0 SW   [mmcqd/0boot1]
+ 1106 root         0 SW<  [bioset]
+ 1107 root         0 SW   [mmcqd/0rpmb]
+ 1126 root         0 SW   [irq/363-sunxi-m]
+ 1128 root         0 SW   [kworker/0:2]
+ 1130 root         0 SW   [irq/184-sdc0 cd]
+ 1131 root         0 SW   [irq/364-sunxi-m]
+ 1182 root         0 SW<  [ipv6_addrconf]
+ 1185 root         0 SW<  [krfcommd]
+ 1195 root         0 DW   [usb-hardware-sc]
+ 1196 root         0 SW   [kworker/1:2]
+ 1199 root         0 SW   [kworker/2:2]
+ 1200 root         0 SW<  [kworker/3:1H]
+ 1201 root         0 SW<  [ext4-rsv-conver]
+ 1216 root         0 SW<  [bioset]
+ 1217 root         0 SW   [mmcqd/1]
+ 1242 root         0 SW<  [pvr_timer]
+ 1243 root         0 SWN  [pvr_defer_free]
+ 1244 root         0 SW   [pvr_device_wdg]
+ 1256 root         0 SW   [kworker/3:2]
+ 1257 root         0 SW<  [kworker/1:1H]
+ 1258 root         0 SW<  [kworker/0:1H]
+ 1260 root         0 SW   [jbd2/mmcblk0p6-]
+ 1261 root         0 SW<  [ext4-rsv-conver]
+ 1484 root      2560 S    /sbin/ubusd
+ 1490 root      2464 S    /sbin/askfirst /bin/ash --login
+ 1553 root      3836 S    {S99runtrimui} /bin/sh /etc/rc.common /etc/rc.d/S99r
+ 1555 root      3836 S    {runtrimui.sh} /bin/sh /usr/trimui/bin/runtrimui.sh
+ 1563 root      3240 S    /usr/sbin/dbus-daemon --system
+ 1579 root      5964 S    /usr/sbin/sshd -D
+ 1596 root      2860 S    /sbin/logd -S 64
+ 1598 root      2792 S    /sbin/logread -f -F /tmp/.lastlog -p /var/run/logrea
+ 1648 root      290m S    /bin/adbd -D
+ 1688 root      3624 S    /sbin/udevd -d
+ 1703 root         0 SW   [xradio_etf]
+ 1709 root         0 SW<  [xradio_wq]
+ 1710 root         0 SW<  [xradio_spare_wq]
+ 1711 root         0 SW   [xradio_proc]
+ 1745 root         0 SW   [xradio_bh]
+ 1754 root         0 SW<  [kworker/2:1H]
+ 1843 root      2808 S    /sbin/netifd
+ 1857 root         0 SW   [jbd2/mmcblk0p10]
+ 1858 root         0 SW<  [ext4-rsv-conver]
+ 1928 root     76236 S    /usr/sbin/MtpDaemon -D
+ 1945 root      4060 S<   /usr/sbin/ntpd -n -N -S /usr/sbin/ntpd-hotplug -p nt
+ 1999 root      3836 S    {updater} /bin/sh /mnt/SDCARD/.tmp_update/updater
+ 2005 root      3836 S    {tg5040.sh} /bin/sh /mnt/SDCARD/.tmp_update/tg5040.s
+ 2036 root      3836 S    {launch.sh} /bin/sh /mnt/SDCARD/.system/tg5040/paks/
+ 2071 root      3836 S    syslogd -S
+ 2072 root     11256 S    trimui_inputd
+ 2102 root         0 SW   [sugov:0]
+ 2103 root     77156 S    keymon.elf
+ 2104 root     14988 S    batmon.elf
+ 2106 root     13680 S    audiomon.elf
+ 2250 root      429m S    nextui.elf
+ 2310 root         0 SW<  [pvr_misr]
+ 2311 root         0 SW<  [pvr_misr]
+ 2312 root         0 SW<  [pvr_misr]
+ 2313 root         0 SW<  [pvr_misr]
+ 2375 root      3892 S    wpa_supplicant -iwlan0 -Dnl80211 -c/etc/wifi/wpa_sup
+ 3152 root      3836 S    udhcpc -i wlan0 -b
+ 3882 root      3836 S    /bin/sh -c echo "## /proc/meminfo (head)"; head -6 /
+ 3895 root      3972 R    ps

@@ -1,0 +1,15 @@
+{
+  "name": "BrickCollider (arm64 Debian 11, glibc 2.31)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "options": ["--platform=linux/arm64"]
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "remoteUser": "dev",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer", "ms-vscode.cmake-tools", "ms-vscode.cpptools"]
+    }
+  }
+}

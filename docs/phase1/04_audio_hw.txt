@@ -1,0 +1,116 @@
+## hw:0,0 hw params
+aplay: playback:2797: read error
+## amixer controls (read)
+Simple mixer control 'Headphone',0
+  Playback channels: Mono
+  Capture channels: Mono
+  Limits: 0 - 7
+  Mono: 0 [0%] [-42.00dB] Playback [on]
+Simple mixer control 'ADC Swap',0
+Simple mixer control 'ADC volume',0
+  Playback channels: Front Left - Front Right
+  Capture channels: Front Left - Front Right
+  Limits: 0 - 255
+  Front Left: 160 [63%]
+  Front Right: 160 [63%]
+Simple mixer control 'ADCL Input MIC1 Boost',0
+  Playback channels: Mono
+  Mono: Playback [on]
+Simple mixer control 'ADCR Input MIC2 Boost',0
+  Playback channels: Mono
+  Mono: Playback [on]
+Simple mixer control 'DAC Swap',0
+Simple mixer control 'DAC volume',0
+  Playback channels: Front Left - Front Right
+  Capture channels: Front Left - Front Right
+  Limits: 0 - 255
+  Front Left: 160 [63%]
+  Front Right: 160 [63%]
+Simple mixer control 'HpSpeaker',0
+  Playback channels: Mono
+  Mono: Playback [on]
+Simple mixer control 'LINEOUT',0
+  Playback channels: Mono
+  Mono: Playback [off]
+Simple mixer control 'LINEOUT Output Select',0
+Simple mixer control 'LINEOUT volume',0
+  Playback channels: Mono
+  Capture channels: Mono
+  Limits: 0 - 31
+  Mono: 26 [84%]
+Simple mixer control 'MIC1 gain volume',0
+  Playback channels: Mono
+  Capture channels: Mono
+  Limits: 0 - 31
+  Mono: 18 [58%]
+Simple mixer control 'MIC2 gain volume',0
+  Playback channels: Mono
+  Capture channels: Mono
+  Limits: 0 - 31
+  Mono: 18 [58%]
+Simple mixer control 'codec hub mode',0
+Simple mixer control 'digital volume',0
+  Playback channels: Mono
+  Capture channels: Mono
+  Limits: 0 - 63
+  Mono: 6 [10%]
+## RT limits
+950000
+1000000
+-l: locked memory (kb)             64
+## kernel config
+[0;0m/proc/config.gz[0m
+CONFIG_HIGH_RES_TIMERS=y
+CONFIG_PREEMPT_RCU=y
+CONFIG_CGROUP_SCHED=y
+# CONFIG_RT_GROUP_SCHED is not set
+# CONFIG_PREEMPT_NONE is not set
+# CONFIG_PREEMPT_VOLUNTARY is not set
+CONFIG_PREEMPT=y
+CONFIG_PREEMPT_COUNT=y
+CONFIG_HZ=250
+CONFIG_SND_HRTIMER=y
+# CONFIG_SND_ALOOP is not set
+CONFIG_SND_USB_AUDIO=y
+## usb audio modules
+dc_sunxi                6447  0 
+ipt_REJECT              1646  0 
+iptable_filter          1514  0 
+ov5648_mipi             8328  0 
+pvrsrvkm             1282278  3 dc_sunxi
+videobuf2_dma_contig   10195  1 vin_v4l2
+vin_io                 41344  2 vin_v4l2
+vin_v4l2              208108  0 
+xradio_core           525801  1 xradio_wlan
+xradio_mac            193983  1 xradio_core
+xradio_wlan             1050  0 
+xt_LOG                  1467  0 
+xt_TCPMSS               2753  0 
+xt_comment              1116  0 
+xt_limit                2265  0 
+xt_mac                  1236  0 
+xt_mark                 1398  0 
+xt_multiport            1847  0 
+xt_time                 2307  0 
+aplay: playback:2797: read error
+## who am i
+uid=0(root) gid=0(root)
+Playing raw data '/dev/zero' : Signed 16 bit Little Endian, Rate 48000 Hz, Stereo
+HW Params of device "hw:0,0":
+--------------------
+ACCESS:  MMAP_INTERLEAVED RW_INTERLEAVED
+FORMAT:  S16_LE S24_LE
+SUBFORMAT:  STD
+SAMPLE_BITS: [16 32]
+FRAME_BITS: [16 64]
+CHANNELS: [1 2]
+RATE: (0 4294967295]
+PERIOD_TIME: (0 4294967295]
+PERIOD_SIZE: [32 131072]
+PERIOD_BYTES: [256 262144]
+PERIODS: [1 8]
+BUFFER_TIME: (0 4294967295]
+BUFFER_SIZE: [32 524288]
+BUFFER_BYTES: [256 1048576]
+TICK_TIME: ALL
+--------------------

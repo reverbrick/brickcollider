@@ -1,0 +1,54 @@
+name: build
+
+# All building happens here (native arm64 runner, Debian 11 / glibc 2.31 container).
+# The Mac only downloads the artifact and pushes it to the Brick: scripts/deploy.sh
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # Phase 2, route A: Debian 11 scsynth + jackd2, bundled for the Brick's SD card
+  bundle-debian:
+    runs-on: ubuntu-24.04-arm
+    container: debian:bullseye
+    steps:
+      - name: Debian 11 archive sources (bullseye is EOL)
+        run: |
+          printf '%s\n' \
+            'deb http://archive.debian.org/debian bullseye main' \
+            'deb http://archive.debian.org/debian bullseye-updates main' \
+            'deb http://archive.debian.org/debian-security bullseye-security main' \
+            > /etc/apt/sources.list
+          rm -f /etc/apt/sources.list.d/*
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+          echo "jackd2 jackd/tweak_rt_limits boolean false" | debconf-set-selections
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git file binutils gcc libc6-dev python3 zip \
+            supercollider-server jackd2
+
+      - uses: actions/checkout@v4
+
+      - name: Bundle
+        run: bash scripts/bundle-debian.sh out/BrickCollider
+
+      - name: ABI check (glibc <= 2.33, GLIBCXX <= 3.4.28, aarch64)
+        run: bash scripts/check-abi.sh $(find out -type f -name '*.so*') out/BrickCollider/bin/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrickCollider
+          path: out/
+          retention-days: 30
+
+      - name: Release zip (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cd out && zip -r ../BrickCollider-${GITHUB_REF_NAME}.zip BrickCollider
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: BrickCollider-*.zip

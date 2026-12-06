@@ -1,0 +1,72 @@
+## tools
+gcc         -
+cc          -
+g++         -
+clang       -
+make        -
+cmake       -
+pkg-config  -
+git         -
+python3     -
+perl        -
+rustc       -
+cargo       -
+gdb         -
+strace      -
+ldd         -
+file        -
+opkg        /bin/opkg
+curl        /usr/bin/curl
+wget        /usr/bin/wget
+scp         -
+tar         /bin/tar
+xz          -
+unzip       -
+top         /usr/bin/top
+htop        -
+taskset     -
+chrt        -
+nice        /bin/nice
+renice      -
+ionice      -
+busybox     /bin/busybox
+bash        /bin/bash
+## python3
+/bin/sh: python3: not found
+## glibc
+GNU C Library (GNU) release release version 2.33.
+## libstdc++
+lrwxrwxrwx    1 root     root            19 Nov 26  2025 [1;36m/usr/lib/libstdc++.so[0m -> [1;32mlibstdc++.so.6.0.28[0m
+lrwxrwxrwx    1 root     root            19 Nov 26  2025 [1;36m/usr/lib/libstdc++.so.6[0m -> [1;32mlibstdc++.so.6.0.28[0m
+-rwxrwx---    1 root     root       1891224 Nov 26  2025 [1;32m/usr/lib/libstdc++.so.6.0.28[0m
+-rwxrwx---    1 root     root          2401 Nov 26  2025 [1;32m/usr/lib/libstdc++.so.6.0.28-gdb.py[0m
+sort: invalid option -- 'V'
+BusyBox v1.27.2 () multi-call binary.
+
+Usage: sort [-nru] [FILE]...
+
+Sort lines of text
+
+	-n	Sort numbers
+	-r	Reverse sort order
+	-u	Suppress duplicate lines
+## libs of interest
+libsndfile         /usr/lib/libsndfile.so /usr/lib/libsndfile.so.1 /usr/lib/libsndfile.so.1.0.28 
+libfftw3           /usr/trimui/lib/libfftw3.so.3 /usr/trimui/lib/libfftw3.so.3.6.10 
+libfftw3f          
+libjack            
+libudev            /usr/lib/libudev.so /usr/lib/libudev.so.1 /usr/lib/libudev.so.1.6.3 
+libreadline        /usr/lib/libreadline.so /usr/lib/libreadline.so.6 /usr/lib/libreadline.so.6.3 
+libncurses         /usr/lib/libncurses.so /usr/lib/libncurses.so.5 /usr/lib/libncurses.so.5.9 
+libavahi-client    /usr/lib/libavahi-client.so.3 /usr/lib/libavahi-client.so.3.2.9 
+libavahi-common    /usr/lib/libavahi-common.so.3 /usr/lib/libavahi-common.so.3.5.3 
+libdbus-1          /usr/lib/libdbus-1.so.3 /usr/lib/libdbus-1.so.3.14.5 
+libsamplerate      
+libportaudio       
+libasound          /usr/lib/libasound.so.2 /usr/lib/libasound.so.2.0.0 
+libSDL2            
+libgcc_s           /lib/libgcc_s.so.1 
+libz               /usr/lib/libz.so /usr/lib/libz.so.1 /usr/lib/libz.so.1.2.8 
+libpthread         /lib/libpthread.so.0 
+## opkg
+288

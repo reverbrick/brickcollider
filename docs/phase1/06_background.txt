@@ -1,0 +1,5 @@
+## stay_awake / sleep handling
+ls: /tmp/stay_awake: No such file or directory
+freeze mem
+NOT RUNNING
+ 4171 root      3704 S    /bin/sleep 302
