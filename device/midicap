@@ -1,0 +1,17 @@
+#!/bin/sh
+# Record raw MIDI bytes from the first USB MIDI device, without a live adb session.
+#   midicap [seconds]   (run detached: start-stop-daemon -S -b -x /bin/sh -- midicap 120)
+# Waits up to 5 min for the device to appear, records for <seconds>, writes
+# midi-capture.bin and midi-capture.log next to this script (on the SD card).
+D=$(cd "$(dirname "$0")" && pwd); SECS=${1:-120}
+OUT="$D/midi-capture.bin"; LOG="$D/midi-capture.log"
+rm -f "$OUT"; echo "waiting for MIDI device $(date +%T)" > "$LOG"
+i=0; while [ $i -lt 300 ]; do
+  DEV=$(ls /dev/snd/midiC*D0 2>/dev/null | head -1); [ -n "$DEV" ] && break
+  sleep 1; i=$((i+1))
+done
+[ -n "$DEV" ] || { echo "no MIDI device after 5 min" >> "$LOG"; exit 1; }
+{ echo "device $DEV at $(date +%T)"; cat /proc/asound/cards; } >> "$LOG"
+cat "$DEV" > "$OUT" & P=$!
+sleep "$SECS"; kill $P 2>/dev/null
+echo "done $(date +%T), $(wc -c < "$OUT") bytes" >> "$LOG"; sync

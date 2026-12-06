@@ -1,0 +1,8 @@
+2470 CC messages, channels [0], CCs [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+1233 MSB+LSB pairs, 4 unpaired; MSB always first: False
+initial snapshot on connect: cc3=5312 cc11=5461 cc7=6338 cc15=9945 cc1=4319 cc9=7976 cc5=5560 cc13=9548 cc2=5891 cc10=13487 cc6=15555 cc14=5361 cc0=7132 cc8=6205 cc4=5312 cc12=16366
+
+knob order as turned -> CC (MSB / LSB), range seen, messages
+  knob  1: CC 15 / 47    2647..13073   1217 msgs
+CCs never turned: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+turn sequence (CC): 15

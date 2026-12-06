@@ -7,6 +7,7 @@
 #                                                 only 127.0.0.1. Unauthenticated: trusted networks only
 #   bc tone [freq] [amp]                  start/replace test sine (node 1000)
 #   bc silence                            free the test sine
+#   bc knobs [synthdef]                   start bc_perf (node 3000) + bcknobs: USB MIDI knobs -> /n_set
 #   bc status                             scsynth /status, processes, CPU, memory
 #   bc stop                               stop scsynth and jackd
 D=$(cd "$(dirname "$0")" && pwd)
@@ -58,10 +59,18 @@ tone)
   echo "tone ${2:-440} Hz amp ${3:-0.1}"
   ;;
 silence) "$OSC" $PORT /n_free i 1000 ;;
+knobs)
+  alive scsynth || { echo "scsynth not running (bc start first)"; exit 1; }
+  alive bcknobs && kill "$(pid bcknobs)"
+  "$OSC" $PORT /n_free i 3000 2>/dev/null
+  daemon bcknobs "'$D/bin/bcknobs' --spawn ${2:-bc_perf} --node 3000"
+  sleep 0.5; alive bcknobs || { cat "$RUN/bcknobs.log"; exit 1; }
+  cat "$RUN/bcknobs.log"; echo "(bc log bcknobs to watch pickups)"
+  ;;
 status)
   printf 'scsynth: '; "$OSC" -w 500 $PORT /status "" || echo "not responding"
   echo "  (/status.reply unused ugens synths groups defs avgCPU% peakCPU% nomSR actualSR)"
-  for n in jackd scsynth; do
+  for n in jackd scsynth bcknobs; do
     p=$(pid $n); if alive $n; then
       echo "$n pid $p  $(grep -E 'VmRSS' /proc/$p/status | tr -s ' \t' ' ')  threads $(ls /proc/$p/task | wc -l)"
     else echo "$n: not running"; fi
@@ -71,10 +80,10 @@ status)
   grep -iE "xrun|error" "$RUN/jackd.log" 2>/dev/null | tail -5
   ;;
 stop)
-  for n in scsynth jackd; do alive $n && kill "$(pid $n)"; done; sleep 1
-  for n in scsynth jackd; do alive $n && kill -9 "$(pid $n)"; rm -f "$RUN/$n.pid"; done
+  for n in bcknobs scsynth jackd; do alive $n && kill "$(pid $n)"; done; sleep 1
+  for n in bcknobs scsynth jackd; do alive $n && kill -9 "$(pid $n)"; rm -f "$RUN/$n.pid"; done
   restore_gov; rm -f /tmp/stay_awake; echo "stopped (cpu governor: $(cat $GOV))"
   ;;
 log) tail -n "${3:-40}" "$RUN/${2:-scsynth}.log" ;;
-*) sed -n '2,8p' "$0"; exit 2 ;;
+*) sed -n '2,11p' "$0"; exit 2 ;;
 esac

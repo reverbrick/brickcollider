@@ -4,7 +4,7 @@
 #   scripts/bundle-debian.sh <outdir>      e.g. out/BrickCollider
 #
 # Layout written (SD card is exFAT: no symlinks, so libs are copied under their soname):
-#   bin/   scsynth jackd oscsend        lib/   bundled shared libs
+#   bin/   scsynth jackd oscsend bcknobs (CI step)        lib/   bundled shared libs
 #   plugins/  scsynth UGen plugins      jack/  jackd ALSA driver
 #   synthdefs/  bc_sine.scsyndef        bc     on-device control script
 set -euo pipefail

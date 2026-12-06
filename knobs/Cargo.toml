@@ -1,0 +1,13 @@
+[package]
+name = "bcknobs"
+version = "0.1.0"
+edition = "2021"
+description = "BrickCollider: 14-bit USB MIDI knobs -> OSC /n_set for scsynth (headless, std only)"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

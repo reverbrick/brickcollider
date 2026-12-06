@@ -1,0 +1,14 @@
+28440 bytes, 4740 pairs
+  knob  1: CC 11/43      0..12477  346 pairs
+  knob  2: CC 10/42    231..15340  527 pairs
+  knob  3: CC  9/41      0..11650  369 pairs
+  knob  4: CC  8/40    132..11617  396 pairs
+  knob  5: CC  7/39      0.. 8406  389 pairs
+  knob  6: CC  6/38   5643..16366  360 pairs
+  knob  7: CC  5/37   1522..14231  353 pairs
+  knob  8: CC  4/36    926..12196  386 pairs
+  knob  9: CC  3/35    364..10276  404 pairs
+  knob 10: CC  2/34    910..10111  419 pairs
+  knob 11: CC  1/33      0.. 9763  306 pairs
+  knob 12: CC  0/32      0..10888  469 pairs
+not turned: [12, 13, 14, 15]

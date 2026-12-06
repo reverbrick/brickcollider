@@ -27,13 +27,20 @@ jobs:
           echo "jackd2 jackd/tweak_rt_limits boolean false" | debconf-set-selections
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git file binutils gcc libc6-dev python3 zip \
+            ca-certificates curl git file binutils gcc libc6-dev python3 zip \
             supercollider-server jackd2
 
       - uses: actions/checkout@v4
 
       - name: Bundle
         run: bash scripts/bundle-debian.sh out/BrickCollider
+
+      - name: Build bcknobs (Rust, std only)
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          cd knobs && cargo test --release && cargo build --release
+          cp target/release/bcknobs ../out/BrickCollider/bin/
 
       - name: Compile SynthDefs with headless sclang (examples/tests/synthdefs.scd)
         # Non-blocking until proven: the bundle already has the python-written bc_sine.
