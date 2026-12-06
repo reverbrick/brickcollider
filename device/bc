@@ -90,6 +90,7 @@ status)
 stop)
   for n in bcknobs scsynth jackd; do alive $n && kill "$(pid $n)"; done; sleep 1
   for n in bcknobs scsynth jackd; do alive $n && kill -9 "$(pid $n)"; rm -f "$RUN/$n.pid"; done
+  killall bcknobs 2>/dev/null   # bc ui runs it in the foreground, without a pid file
   restore_gov; rm -f /tmp/stay_awake; echo "stopped (cpu governor: $(cat $GOV))"
   ;;
 log) tail -n "${3:-40}" "$RUN/${2:-scsynth}.log" ;;
