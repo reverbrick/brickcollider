@@ -103,18 +103,21 @@ jobs:
           cd knobs && cargo test --release && cargo build --release
           cp target/release/bcknobs ../out/BrickCollider/bin/
 
-      - name: Compile SynthDefs with headless sclang (examples/tests/synthdefs.scd)
-        # Non-blocking until proven: the bundle already has the python-written bc_sine.
+      - name: Compile SynthDefs with the bundled headless sclang
+        # The same sclang as on the Brick. Non-blocking: a patch that fails here is
+        # compiled on the Brick the first time it is loaded (and shows its error there).
         continue-on-error: true
-        env:
-          QT_QPA_PLATFORM: offscreen
-          QTWEBENGINE_DISABLE_SANDBOX: 1   # CI container runs as root; Chromium refuses its sandbox
         run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            supercollider-language xvfb xauth
-          timeout 300 xvfb-run -a sclang examples/tests/synthdefs.scd "$PWD/out/BrickCollider/synthdefs"
-          for f in patches/*.scd; do timeout 120 xvfb-run -a sclang "$f" "$PWD/out/BrickCollider/synthdefs"; done
-          ls -l out/BrickCollider/synthdefs
+          # sclang looks for its class library under the Brick's bundle path
+          mkdir -p /mnt/SDCARD && ln -sfn "$PWD/out/BrickCollider" /mnt/SDCARD/BrickCollider
+          export LD_LIBRARY_PATH="$PWD/out/BrickCollider/lib"
+          S=out/BrickCollider/bin/sclang; OUTD="$PWD/out/BrickCollider/synthdefs"
+          timeout 300 $S examples/tests/synthdefs.scd "$OUTD" < /dev/null
+          for f in out/BrickCollider/patches/*.scd; do timeout 120 $S "$f" "$OUTD" < /dev/null || echo "FAILED: $f"; done
+          ls -l "$OUTD"
+
+      - name: Stamp the compiled patches (so the Brick knows they match their sources)
+        run: out/BrickCollider/bin/bcknobs --stamp out/BrickCollider
 
       - name: ABI check (glibc <= 2.33, GLIBCXX <= 3.4.28, aarch64)
         run: bash scripts/check-abi.sh $(find out -type f -name '*.so*') out/BrickCollider/bin/*

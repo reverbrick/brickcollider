@@ -8,11 +8,12 @@
 #   plugins/  scsynth UGen plugins      jack/  jackd ALSA driver
 #   synthdefs/  bc_sine.scsyndef        bc     on-device control script
 #   sclang/share/SuperCollider/SCClassLibrary  (sclang's class library)
+#   patches/  patch sources (.scd + .map); synthdefs/ also holds their compiled defs
 set -euo pipefail
 OUT=${1:?usage: bundle-debian.sh <outdir>}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MA=aarch64-linux-gnu
-rm -rf "$OUT"; mkdir -p "$OUT"/{bin,lib,plugins,jack,synthdefs}
+rm -rf "$OUT"; mkdir -p "$OUT"/{bin,lib,plugins,jack,synthdefs,patches}
 
 cp /usr/bin/scsynth /usr/bin/jackd "$OUT/bin/"
 cp /usr/lib/SuperCollider/plugins/*.so "$OUT/plugins/"
@@ -23,6 +24,7 @@ gcc -O2 -Wall -o "$OUT/bin/oscsend" "$ROOT/tools/oscsend.c"
 python3 "$ROOT/tools/mksynthdef.py" "$OUT/synthdefs"
 cp "$ROOT/device/bc" "$OUT/bc"
 cp "$ROOT"/patches/*.map "$OUT/synthdefs/"   # knob/button layouts
+mkdir -p "$OUT/patches"; cp "$ROOT"/patches/*.scd "$ROOT"/patches/*.map "$OUT/patches/"   # sources: compiled on the Brick when changed
 cp -r "$ROOT/device/BrickCollider.pak" "$OUT/"               # NextUI Tools pak (deploy.sh installs it)
 # Headless sclang (CI job "sclang"), for compiling patches on the Brick. It was built
 # for /mnt/SDCARD/BrickCollider/sclang and looks for its class library there.

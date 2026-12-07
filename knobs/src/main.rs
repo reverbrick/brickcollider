@@ -43,6 +43,7 @@
 //!                [--dev /dev/snd/midiC1D0] [--controller picope] [--synthdefs DIR]
 //!                [--programs DIR]
 mod browser;
+mod compile;
 mod fb;
 mod font;
 mod input;
@@ -54,7 +55,7 @@ mod programs;
 mod synthdef;
 
 use osc::Arg;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::net::UdpSocket;
@@ -156,6 +157,7 @@ enum Ev {
     Clk(bool),            // the synth's 16th-note clock (playing?)
     Note(Vec<f32>),       // track, 3 notes, voices, length, velocity
     Lost,                 // scsynth: our synth node does not exist
+    Compiled(String, compile::Outcome), // a patch source finished compiling
 }
 
 /// SELECT opens the SETS grid of the playing patch (16 cells; START pressed once arms
@@ -163,42 +165,61 @@ enum Ev {
 struct ProgView { patches: bool, sel: usize, armed: bool, sets: Vec<bool>, list: Option<browser::List>, names: Vec<String>, moved: Instant, panel_drawn: bool }
 
 impl ProgView {
-    fn new(s: &State, progs: &Path, synthdefs: &Path, patches: bool) -> ProgView {
+    fn new(s: &State, progs: &Path, _synthdefs: &Path, patches: bool) -> ProgView {
         let sets = programs::sets(progs, &s.def);
         let sel = s.program.unwrap_or(0);
         let (list, names) = if patches {
-            let names = patch_names(synthdefs);
-            let items = names.iter().map(|d| patch_item(progs, d, &s.def)).collect();
+            let names = compile::names(&s.builds.dirs);
+            let items = names.iter().map(|d| patch_item(progs, d, &s.def, &s.builds)).collect();
             let i = names.iter().position(|d| *d == s.def).unwrap_or(0);
             (Some(browser::List::new(items, i, 768 - HEADER_H)), names)
         } else { (None, vec![]) };
         ProgView { patches, sel, armed: false, sets, list, names, moved: Instant::now() - Duration::from_secs(1), panel_drawn: false }
     }
-    /// After loading another patch from the list: move the PLAYING tag (only the two
-    /// rows that change are redrawn).
-    fn retag(&mut self, progs: &Path, def: &str) {
+    /// After loading another patch from the list (`follow`: select it) or a compile:
+    /// update the tags (only rows that change are redrawn) and the panel.
+    fn retag(&mut self, progs: &Path, def: &str, builds: &Builds, follow: bool) {
         let Some(l) = self.list.as_mut() else { return };
-        for (i, d) in self.names.iter().enumerate() { l.set_item(i, patch_item(progs, d, def)); }
-        if let Some(i) = self.names.iter().position(|d| d == def) { if l.select(i) { self.moved = Instant::now(); } }
+        for (i, d) in self.names.iter().enumerate() { l.set_item(i, patch_item(progs, d, def, builds)); }
+        l.panel_dirty = true;
+        if follow { if let Some(i) = self.names.iter().position(|d| d == def) { if l.select(i) { self.moved = Instant::now(); } } }
     }
 }
 
-/// Every installed patch: a .scsyndef with a .map in the synthdefs folder, by name.
-fn patch_names(synthdefs: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(synthdefs).map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter_map(|n| n.strip_suffix(".map").map(String::from))
-        .filter(|n| programs::valid(n) && n != "trash" && n != "old" && synthdefs.join(format!("{n}.scsyndef")).exists()).collect()).unwrap_or_default();
-    v.sort();
-    v
+/// Compiling patch sources on the device (see compile.rs): the folders, the one being
+/// compiled, the patch to load when it is done (and whether to show its sets), and the
+/// errors of failed compiles with the source hash they were for.
+struct Builds { dirs: compile::Dirs, compiling: Option<String>, then_load: Option<(String, bool)>, failed: HashMap<String, (u64, Vec<String>)> }
+
+impl Builds {
+    /// The error lines if `name`'s current source failed to compile.
+    fn failure(&self, name: &str) -> Option<&Vec<String>> {
+        let (h, lines) = self.failed.get(name)?;
+        (compile::hash(&self.dirs, name) == Some(*h)).then_some(lines)
+    }
+    /// Start compiling `name` on a thread (one at a time); false if busy or no sclang.
+    fn start(&mut self, name: &str, tx: &mpsc::Sender<Ev>) -> bool {
+        if self.compiling.is_some() || !self.dirs.can_compile() { return false; }
+        self.compiling = Some(name.to_string());
+        println!("compiling {name}");
+        let d = compile::Dirs { sources: self.dirs.sources.clone(), defs: self.dirs.defs.clone(), sclang: self.dirs.sclang.clone() };
+        let (name, tx) = (name.to_string(), tx.clone());
+        std::thread::spawn(move || { let out = compile::run(&d, &name); let _ = tx.send(Ev::Compiled(name, out)); });
+        true
+    }
 }
 
 /// "bc_perf" -> "PERF".
 fn pretty(def: &str) -> String { def.strip_prefix("bc_").unwrap_or(def).to_uppercase() }
 
-fn patch_item(progs: &Path, def: &str, playing: &str) -> browser::Item {
+fn patch_item(progs: &Path, def: &str, playing: &str, b: &Builds) -> browser::Item {
     let n = programs::sets(progs, def).iter().filter(|&&x| x).count();
     let note = match n { 0 => String::new(), 1 => "1 SET".into(), n => format!("{n} SETS") };
-    browser::Item { label: pretty(def), note, tag: (def == playing).then(|| ("PLAYING".to_string(), GREEN)) }
+    let tag = if b.compiling.as_deref() == Some(def) { Some(("COMPILING", CYAN)) }
+        else if b.failure(def).is_some() { Some(("ERROR", RED)) }
+        else if def == playing { Some(("PLAYING", GREEN)) }
+        else { match compile::status(&b.dirs, def) { compile::Status::New => Some(("NEW", YELLOW)), compile::Status::Changed => Some(("CHANGED", YELLOW)), _ => None } };
+    browser::Item { label: pretty(def), note, tag: tag.map(|(t, c)| (t.to_string(), c)) }
 }
 
 /// A morph from the sound as it was (`from`) towards a stored program: by a knob on the
@@ -230,6 +251,7 @@ struct State {
     rec: Option<(Instant, String)>,
     vol_shown: Option<Instant>, // volume buttons pressed: show VOL in the header for a while
     hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
+    builds: Builds,
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -396,6 +418,8 @@ fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
     let (txt, col) = if let Some(t) = s.vol_shown.filter(|t| now.duration_since(*t) < Duration::from_secs(2)) {
         let _ = t;
         (s.hw_vol.map_or("VOL --".into(), |r| format!("VOL {}", hw_percent(r))), GREEN)
+    } else if let Some(n) = &s.builds.compiling {
+        (format!("COMPILING {}", pretty(n)), CYAN)
     } else if let Some((t, _)) = &s.rec {
         let e = now.duration_since(*t).as_secs();
         (format!("REC {}:{:02}", e / 60, e % 60), RED)
@@ -489,7 +513,7 @@ fn draw_prog_cell(fb: &mut fb::Fb, s: &State, v: &ProgView, k: usize) {
 
 /// The PATCHES panel: the selected patch's name, knobs, pages, buttons and which of
 /// its 16 sets are stored (the last used one framed), and the keys.
-fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Path) {
+fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Path, b: &Builds) {
     let x = browser::LIST_W + 16;
     let w = fb.w - x - 16;
     // the first time all of it, then down to the sets grid only (the key hints below don't change)
@@ -504,6 +528,27 @@ fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Pat
     y += 48;
     fb.text(x, y, 2, DIM, def);
     y += 36;
+    let say = |fb: &mut fb::Fb, y: &mut usize, col: u32, t: &str| { fb.text(x, *y, 2, col, &t.chars().take(w / 12).collect::<String>()); *y += 28; };
+    if b.compiling.as_deref() == Some(def.as_str()) {
+        say(fb, &mut y, CYAN, "COMPILING...");
+        say(fb, &mut y, DIM, "A FEW SECONDS, SOUND KEEPS PLAYING");
+        return;
+    }
+    if let Some(lines) = b.failure(def) {
+        say(fb, &mut y, RED, "COMPILE FAILED");
+        for l in lines.iter().take(9) { say(fb, &mut y, NAME, l); }
+        say(fb, &mut y, DIM, "FIX THE .SCD, THEN A TRIES AGAIN");
+        return;
+    }
+    match compile::status(&b.dirs, def) {
+        compile::Status::New => {
+            say(fb, &mut y, YELLOW, "NOT COMPILED YET");
+            say(fb, &mut y, DIM, if b.dirs.can_compile() { "A COMPILES AND LOADS IT" } else { "NO SCLANG: CANNOT COMPILE" });
+            return;
+        }
+        compile::Status::Changed => { say(fb, &mut y, YELLOW, "SOURCE CHANGED: A RECOMPILES"); }
+        _ => {}
+    }
     match synthdef::load(synthdefs, def) {
         Ok((_, layout)) => {
             let knobs = layout.knobs.iter().flatten().count();
@@ -729,7 +774,12 @@ fn main() {
             "--controller" => want = it.next().unwrap_or(want),
             "--synthdefs" => synthdefs = it.next().map(PathBuf::from),
             "--programs" => progs = it.next().map(PathBuf::from),
-            _ => { eprintln!("usage: bcknobs [--def NAME] [--spawn] [--display] [--node N] [--port N] [--dev PATH] [--controller ID] [--synthdefs DIR] [--programs DIR]"); std::process::exit(2); }
+            "--stamp" => { // CI: mark the patches compiled into <bundle>/synthdefs as built from <bundle>/patches
+                let b = PathBuf::from(it.next().unwrap_or_else(|| ".".into()));
+                println!("stamped {} patch(es)", compile::stamp_all(&compile::Dirs::new(&b, &b.join("synthdefs"))));
+                std::process::exit(0);
+            }
+            _ => { eprintln!("usage: bcknobs [--def NAME] [--spawn] [--display] [--node N] [--port N] [--dev PATH] [--controller ID] [--synthdefs DIR] [--programs DIR] | --stamp BUNDLE"); std::process::exit(2); }
         }
     }
     // default: <bundle>/synthdefs, the binary living in <bundle>/bin
@@ -756,6 +806,7 @@ fn main() {
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
         view: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
+        builds: Builds { dirs: compile::Dirs::new(&bundle, &synthdefs), compiling: None, then_load: None, failed: HashMap::new() },
     };
     s.program = start_set;
     for b in s.buttons.iter_mut().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
@@ -828,7 +879,7 @@ fn main() {
             });
         }
     }
-    drop(tx);
+    let tx = tx; // kept: compile threads report back on it
 
     let mut header_dirty = true; let mut cells_dirty = [true; 16];
     let mut last_draw = Instant::now() - DRAW_INTERVAL;
@@ -854,6 +905,7 @@ fn main() {
     let mut last_glide = Instant::now();
     let mut last_vol = Instant::now() - Duration::from_secs(1);
     let mut dpad: Option<(u16, Instant)> = None; // d-pad held on PATCHES / SETS: repeat
+    let mut src_seen = (None, None, String::new()); // mtimes of the .scd and .map of the patch to play, and its name
 
     loop {
         match rx.recv_timeout(Duration::from_millis(5)) {
@@ -903,6 +955,28 @@ fn main() {
                         }
                     }
                 }
+            }
+            Ok(Ev::Compiled(name, out)) => {
+                s.builds.compiling = None;
+                let then = s.builds.then_load.take_if(|(n, _)| *n == name);
+                let then_some = then.is_some();
+                if out.ok {
+                    s.builds.failed.remove(&name);
+                    println!("compiled {name} in {:.1} s", out.secs);
+                    if let Some((d, show_sets)) = then {
+                        if load_patch(&mut s, &d, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) {
+                            watched = watch_key(&synthdefs, &s.def); save_system(&s, &progs);
+                            if show_sets && s.view.is_some() { s.view = Some(ProgView::new(&s, &progs, &synthdefs, false)); cells_dirty = [true; 16]; }
+                        }
+                    } else if name == s.def { watched.1 = None; } // the playing patch: reload it on the next watch tick
+                } else {
+                    eprintln!("compile {name} failed ({:.1} s): {}", out.secs, out.lines.join(" | "));
+                    if let Some(h) = compile::hash(&s.builds.dirs, &name) { s.builds.failed.insert(name.clone(), (h, out.lines)); }
+                }
+                let def = s.def.clone();
+                let follow = then_some;
+                if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, v.patches && follow); }
+                header_dirty = true;
             }
             Ok(Ev::Lost) => {
                 // not right after a spawn or patch swap: the new node may not exist yet
@@ -1045,11 +1119,24 @@ fn main() {
                         }
                         _ => {}
                     }
+                    // a patch whose source is new, changed or failed: compile it first, load when done
+                    if let Some(d) = patch.take() {
+                        let st = compile::status(&s.builds.dirs, &d);
+                        let needs = st == compile::Status::New || st == compile::Status::Changed || s.builds.failure(&d).is_some();
+                        if needs && s.builds.dirs.can_compile() {
+                            if s.builds.compiling.as_deref() == Some(d.as_str()) || s.builds.start(&d, &tx) { s.builds.then_load = Some((d, code == input::BTN_A)); }
+                            else { println!("busy compiling {}", s.builds.compiling.as_deref().unwrap_or("")); }
+                            let def = s.def.clone();
+                            if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, false); }
+                            full = false;
+                        } else if st == compile::Status::New { eprintln!("{d}: not compiled and no sclang"); }
+                        else { patch = Some(d); }
+                    }
                     if let Some(d) = patch {
                         let ok = load_patch(&mut s, &d, &progs, &synthdefs, &mut node, &send, spawn, Instant::now());
                         if ok { watched = watch_key(&synthdefs, &s.def); save_system(&s, &progs); }
                         if ok && code == input::BTN_A { s.view = Some(ProgView::new(&s, &progs, &synthdefs, false)); } // A: show its sets
-                        else { let def = s.def.clone(); if let Some(v) = s.view.as_mut() { v.retag(&progs, &def); } full = false; }
+                        else { let def = s.def.clone(); if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, true); } full = false; }
                     }
                     if let Some(t) = target {
                         if load_set(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) { save_system(&s, &progs); }
@@ -1233,7 +1320,16 @@ fn main() {
         if spawn && now.duration_since(last_watch) >= WATCH_INTERVAL {
             last_watch = now;
             let key = watch_key(&synthdefs, &s.def);
-            if key != watched && key.1.is_some() {
+            // the source of the patch to play (the playing one, or one named in PATCH_FILE)
+            // is new or changed: compile it; the reload below then swaps it in
+            let want = key.0.clone();
+            let src = (mtime(&s.builds.dirs.scd(&want)), mtime(&s.builds.dirs.sources.join(format!("{want}.map"))), want.clone());
+            if src != src_seen && s.builds.compiling.is_none() {
+                src_seen = src;
+                let st = compile::status(&s.builds.dirs, &want);
+                if (st == compile::Status::Changed || st == compile::Status::New) && s.builds.failure(&want).is_none() && s.builds.start(&want, &tx) { header_dirty = true; }
+            }
+            if key != watched && key.1.is_some() && s.builds.compiling.as_deref() != Some(key.0.as_str()) {
                 watched = key.clone();
                 let carry = s.carry();
                 let before = s.def.clone();
@@ -1259,7 +1355,7 @@ fn main() {
                     if let Some(l) = s.view.as_mut().and_then(|v| v.list.as_mut()) { drew = l.needs_rows(); l.draw_rows(f, 0, HEADER_H, browser::LIST_W, 4); }
                     if let Some(v) = s.view.as_ref() {
                         if !drew && v.list.as_ref().is_some_and(|l| l.panel_dirty) && now.duration_since(v.moved) >= PANEL_DELAY {
-                            draw_patch_panel(f, v, &progs, &synthdefs);
+                            draw_patch_panel(f, v, &progs, &synthdefs, &s.builds);
                             if let Some(v) = s.view.as_mut() { v.panel_drawn = true; if let Some(l) = v.list.as_mut() { l.panel_dirty = false; } }
                         }
                     }
