@@ -255,7 +255,8 @@ mod tests {
         let names: Vec<String> = map.lines().filter(|l| !l.trim_start().starts_with(['@', '#']))
             .flat_map(|l| l.split_whitespace()).filter(|t| !t.contains('=') && *t != "-")
             .map(|t| t.split(':').next().unwrap().to_string()).collect();
-        let def = Def { name: "bc_perf".into(), controls: names.iter().map(|n| (n.clone(), 0.5)).collect() };
+        let buttons = ["play", "freeze", "t_mutate", "fill"].map(String::from);
+        let def = Def { name: "bc_perf".into(), controls: names.iter().chain(&buttons).map(|n| (n.clone(), 0.5)).collect() };
         let l = layout(&def, Some(&map));
         assert_eq!(l.knobs.len(), 128);
         assert!(l.knobs.iter().all(|k| k.is_some()));
