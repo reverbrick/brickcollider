@@ -18,13 +18,14 @@
 //   rolls: button 2, or by themselves (THUNDER_RATE = how often, THUNDER_LEN how long).
 // WHISTLE: up to 3 voices (VOICES); every SING_TIME seconds (at random) a voice moves to
 //   another of the 8 pitches w1..w8 (REST = that voice falls silent for a while), gliding
-//   (GLIDE). WHISTLE_Q = breathy .. pure, PURITY mixes in a sine at the pitch, WH_SPREAD
+//   (GLIDE). WHISTLE_Q = breathy .. pure (at the top almost a sine), FLUTTER = a fast
+//   unsteady flutter of each voice's breath, WH_SPREAD
 //   spreads the voices in stereo. The screen frames the pitch voice 1 sings.
 // Buttons: 1 play (fades in / out over FADE), 2 thunder (a roll now), 3 storm (hold:
 //   stronger gusts, more wind and rain, bigger waves; it calms down when released),
 //   4 wave (a big wave breaks now).
 // CPU: three noise generators shared by every layer, 8 filters (plus a few cheap
-//   one-pole filters), 3 sines, one mono
+//   one-pole filters), one mono
 //   reverb; the gusts, waves, envelopes and pitches run at control rate.
 // Knobs that pick from a list split the knob range evenly, like the screen's labels:
 //   index = floor(value * count).
@@ -70,7 +71,7 @@ var specs = [
 	[\wave_tone, 0.5, 0.1], [\wave_size, 0.6, 0.1], [\wave_rand, 0.4, 0.1], [\wave_foam, 0.4, 0.1],
 	[\rain_dens, 0.5, 0.1], [\rain_size, 0.4, 0.1], [\rain_bed, 0.4, 0.1], [\rain_gust, 0.3, 0.1],
 	[\rumble_tone, 0.4, 0.2], [\rumble_move, 0.5, 0.1], [\thunder_rate, 0.15, 0], [\thunder_len, 0.5, 0],
-	[\voices, intV.(3, 1, 3), 0], [\purity, 0.25, 0.1], [\wh_gust, 0.6, 0.1], [\glide, 0.4, 0],
+	[\voices, intV.(3, 1, 3), 0], [\flutter, 0.3, 0.1], [\wh_gust, 0.6, 0.1], [\glide, 0.4, 0],
 	[\wh_spread, 0.6, 0.1], [\wh_move, 0.4, 0.1], [\rev_size, 0.8, 0.1], [\rev_damp, 0.6, 0.1]
 ] ++ 8.collect { |i| [("w" ++ (i + 1)).asSymbol, stepV.(whDegs[i]), 0] };
 var def;
@@ -171,7 +172,7 @@ def = SynthDef(\bc_wind, { |out = 0, play = 0, storm = 0, t_thunder = 0, t_wave 
 		((lo * (mv + (th * 3))) + (hi * th * 0.5)) * 0.9
 	}.value * k[\rumble].squared;
 
-	// whistle: narrow band-passes on the noise, tuned to w1..w8, plus a sine (PURITY)
+	// whistle: narrow band-passes on the noise, tuned to w1..w8
 	whistle = {
 		var nv = (k[\voices] * 2).round + 1;
 		var st = k[\sing_time].linexp(0, 1, 0.5, 30, nil);
@@ -186,10 +187,11 @@ def = SynthDef(\bc_wind, { |out = 0, play = 0, storm = 0, t_thunder = 0, t_wave 
 			var ok = Latch.kr((v >= restT) * (v <= tieT), tr);
 			var f = Latch.kr(decode.(v), tr * (v >= restT) * (v <= tieT)).lag(gl).midicps.clip(150, 12000);
 			var a = Lag3.kr(ok * (i < nv), 0.6 + (gl * 0.5))
-				* LFNoise2.kr(0.11 + (i * 0.05)).range(1 - k[\wh_move], 1) * wg;
+				* LFNoise2.kr(0.11 + (i * 0.05)).range(1 - k[\wh_move], 1) * wg
+				* LFNoise2.kr(7 + (i * 2.3)).range(1 - k[\flutter].squared, 1);
 			// a white-noise band of width rq * f carries about sqrt(2 rq f / sr): make it up
 			var makeup = (SampleRate.ir / (2 * rq * f)).sqrt * 0.05;
-			var x = (BPF.ar(white[i % 2], f, rq) * makeup) + (SinOsc.ar(f) * k[\purity].squared * 0.25);
+			var x = BPF.ar(white[i % 2], f, rq) * makeup;
 			var pan = [0, -1, 1][i] * k[\wh_spread];
 			if(i == 0) { SendReply.kr(Changed.kr(slot) * ok + Impulse.kr(0), '/step', slot) };
 			x = x * a;

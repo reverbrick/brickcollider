@@ -41,11 +41,11 @@ rumble_tone rumble_move thunder_rate thunder_len:exp:2:15
 
 @page WHISTLE
 # 8 pitches the whistle voices move between (framed: the pitch voice 1 sings);
-# PURITY mixes in a sine, WH_GUST = follows the gusts, GLIDE seconds, WH_MOVE = how
+# FLUTTER = fast unsteady breath, WH_GUST = follows the gusts, GLIDE seconds, WH_MOVE = how
 # much each voice swells by itself
 w1:step w2:step w3:step w4:step
 w5:step w6:step w7:step w8:step
-voices:1..3 purity wh_gust glide:exp:0.02:4
+voices:1..3 flutter wh_gust glide:exp:0.02:4
 wh_spread wh_move rev_size rev_damp
 
 b1=play b2=t_thunder:trig b3=storm:hold b4=t_wave:trig

@@ -118,7 +118,8 @@ fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)],
     v.push(mk("sys_clkout".into(), 0.0, onoff(), true));
     v.push(mk("sys_notes".into(), 0.0, onoff(), true));
     v.push(mk("sys_morph".into(), 0.4, Hint::Exp(0.5, 120.0), true));
-    v.extend((0..12).map(|_| None));
+    v.push(mk("sys_volume".into(), 0.85, Hint::Int(0, 100), true));
+    v.extend((0..11).map(|_| None));
     v
 }
 
@@ -185,6 +186,7 @@ struct State {
     morph: Option<Morph>,
     fine: bool,
     rec: Option<(Instant, String)>,
+    vol_shown: Option<Instant>, // volume buttons pressed: show VOL in the header for a while
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -348,7 +350,10 @@ const PLAYING: u32 = 0xFF3CD070;
 fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
     match &s.midi { Some(_) => fb.text(1024 - 16 - 4 * 18, 14, 3, GREEN, "MIDI"), None => fb.text(1024 - 16 - 7 * 18, 14, 3, RED, "NO MIDI") };
     let x = if s.midi.is_some() { 1024 - 16 - 4 * 18 - 8 } else { 1024 - 16 - 7 * 18 - 8 };
-    let (txt, col) = if let Some((t, _)) = &s.rec {
+    let (txt, col) = if let Some(t) = s.vol_shown.filter(|t| now.duration_since(*t) < Duration::from_secs(2)) {
+        let _ = t;
+        (format!("VOL {}", (s.get("sys_volume") * 100.0).round() as i32), GREEN)
+    } else if let Some((t, _)) = &s.rec {
         let e = now.duration_since(*t).as_secs();
         (format!("REC {}:{:02}", e / 60, e % 60), RED)
     } else if s.fine { ("FINE".to_string(), YELLOW) } else if s.choice("sys_clock", 2) == 1 { ("EXT".to_string(), CYAN) } else { (String::new(), DIM) };
@@ -588,6 +593,18 @@ fn save_system(s: &State, progs: &Path) {
     let _ = std::fs::write(progs.join("system.txt"), programs::format(&programs::Program { def: "system".into(), values }));
 }
 
+/// Output volume 0..1 (SYS VOLUME, the Brick's volume buttons) on the codec's hardware
+/// "digital volume": 0..63, inverted (0 = loudest), the control NextUI uses for the
+/// speaker. jackd writes to the hardware directly, so NextUI's volume keys do nothing
+/// while BrickCollider runs; bcknobs handles them itself.
+fn apply_volume(v: f32) {
+    let raw = (63.0 * (1.0 - v.clamp(0.0, 1.0))).round() as i32;
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("amixer").args(["-q", "-c", "0", "cset", "name=digital volume", &raw.to_string()])
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    });
+}
+
 fn set_play(s: &mut State, on: bool, node: i32, send: &dyn Fn(Vec<u8>)) {
     if let Some(b) = s.buttons.iter_mut().find(|b| b.map.name == "play") {
         if b.on != on { b.on = on; send(osc::msg("/n_set", &[Arg::I(node), Arg::S("play"), Arg::F(on as i32 as f32)])); }
@@ -648,7 +665,7 @@ fn main() {
         def: sd.name.clone(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params,
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
-        view: None, patch: None, program: None, morph: None, fine: false, rec: None,
+        view: None, patch: None, program: None, morph: None, fine: false, rec: None, vol_shown: None,
     };
     s.patch = start_patch;
     s.program = start_set.map(|(_, n)| n);
@@ -656,6 +673,7 @@ fn main() {
         if let Some(v) = find(&start_values, &b.map.name) { b.on = v > 0.5; }
     }
     if let Some(p) = s.patch { println!("patch {:02}, set {}", p + 1, s.program.map_or("--".into(), |n| format!("{:02}", n + 1))); }
+    if display { apply_volume(s.get("sys_volume")); }
     let names: Vec<&str> = s.params.iter().map(|p| p.as_ref().map_or("-", |p| p.name.as_str())).collect();
     println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, s.pages, names.join(" "), button_names(&s));
 
@@ -704,6 +722,13 @@ fn main() {
     let mut fbuf = None;
     if display {
         match fb::Fb::open() { Ok(f) => fbuf = Some(f), Err(e) => eprintln!("display: /dev/fb0: {e}") }
+        // volume keys can come from the keyboard device too (duplicates are dropped below)
+        if let Some(path) = input::find("sunxi-keyboard") {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = input::run(&path, |c, v| { if c == input::KEY_VOLUMEUP || c == input::KEY_VOLUMEDOWN { let _ = tx.send(Ev::Pad(c, v)); } });
+            });
+        }
         if let Some(path) = input::find("TRIMUI Player1").or_else(|| Some("/dev/input/event3".into())) {
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -735,6 +760,7 @@ fn main() {
     let mut last_spawn = Instant::now();
     let mut last_node = node;
     let mut last_glide = Instant::now();
+    let mut last_vol = Instant::now() - Duration::from_secs(1);
 
     loop {
         match rx.recv_timeout(Duration::from_millis(5)) {
@@ -835,6 +861,21 @@ fn main() {
                     send(osc::msg("/n_free", &[Arg::I(node)]));
                     if let Some(f) = fbuf.as_mut() { f.rect(0, 0, f.w, f.h, 0xFF000000); f.flush(); }
                     std::process::exit(0);
+                }
+                if (code == input::KEY_VOLUMEUP || code == input::KEY_VOLUMEDOWN) && value != 0 {
+                    // the same press may arrive from two devices: one step per 40 ms
+                    if last_vol.elapsed() >= Duration::from_millis(40) {
+                        last_vol = Instant::now();
+                        let step = if code == input::KEY_VOLUMEUP { 0.05 } else { -0.05 };
+                        let v = ((s.get("sys_volume") + step) * 20.0).round() / 20.0;
+                        if let Some(p) = s.params.iter_mut().flatten().find(|p| p.name == "sys_volume") { p.value = v.clamp(0.0, 1.0); }
+                        apply_volume(s.get("sys_volume"));
+                        s.vol_shown = Some(Instant::now());
+                        sys_dirty = Some(Instant::now());
+                        header_dirty = true;
+                        if let Some(k) = (0..16).find(|&k| s.param(k).is_some_and(|p| p.name == "sys_volume")) { cells_dirty[k] = true; }
+                    }
+                    continue;
                 }
                 if value == 2 { continue; } // autorepeat
                 if code == input::BTN_Y && down { // record
@@ -991,6 +1032,7 @@ fn main() {
                         if matches!(hint, Some(Hint::Scale) | Some(Hint::Step)) { cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
                         if name.starts_with("sys_") {
                             sys_dirty = Some(Instant::now());
+                            if name == "sys_volume" { apply_volume(s.get("sys_volume")); }
                             if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); header_dirty = true; }
                             if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && clock_running { outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false; }
                         }
@@ -1099,6 +1141,7 @@ fn main() {
                     for i in modulated.iter().chain(&had) { if i / 16 == s.page { cells_dirty[i % 16] = true; } }
                 }
                 if s.rec.is_some() && now.duration_since(last_status) >= Duration::from_secs(1) { header_dirty = true; last_status = now; }
+                if s.vol_shown.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(2)) { s.vol_shown = None; header_dirty = true; }
                 if header_dirty || cells_dirty.contains(&true) {
                     if header_dirty { draw_header(f, &s, now); header_dirty = false; }
                     // at most 4 cells a frame: a page change is drawn over ~130 ms

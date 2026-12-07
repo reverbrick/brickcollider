@@ -10,6 +10,8 @@ pub const BTN_L1: u16 = 310;
 pub const BTN_R1: u16 = 311;
 pub const BTN_SELECT: u16 = 314;
 pub const BTN_START: u16 = 315;
+pub const KEY_VOLUMEDOWN: u16 = 114;
+pub const KEY_VOLUMEUP: u16 = 115;
 
 /// /dev/input/eventN of the device with this name in /proc/bus/input/devices.
 pub fn find(name: &str) -> Option<String> {
