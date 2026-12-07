@@ -142,6 +142,7 @@ enum Ev {
     Mark(Mark, usize),
     Clk(bool),            // the synth's 16th-note clock (playing?)
     Note(Vec<f32>),       // track, 3 notes, voices, length, velocity
+    Lost,                 // scsynth: our synth node does not exist
 }
 
 /// The PROGRAMS page: which grid, selected cell, START pressed once (store armed),
@@ -694,6 +695,7 @@ fn main() {
             let ev = if let Some(v) = osc::parse_floats(m, "/step") { v.last().map(|i| Ev::Mark(Mark::Step, i.max(0.0) as usize)) }
                 else if let Some(v) = osc::parse_floats(m, "/seq") { v.last().map(|i| Ev::Mark(Mark::Seq, i.max(0.0) as usize)) }
                 else if let Some(v) = osc::parse_floats(m, "/clk") { Some(Ev::Clk(v.last().is_some_and(|p| *p > 0.5))) }
+                else if osc::is_fail(m, "/n_query") { Some(Ev::Lost) }
                 else { osc::parse_floats(m, "/note").map(|v| Ev::Note(v.into_iter().skip(2).collect())) };
             if let Some(ev) = ev { if tx.send(ev).is_err() { return; } }
         }
@@ -728,6 +730,10 @@ fn main() {
     let mut note_offs: Vec<(Instant, u8, u8)> = Vec::new();
     let mut last_status = Instant::now();
     let mut pending: Vec<(usize, f32)> = Vec::new();
+    // watchdog: ask scsynth about our node every second; if it's gone, start it again
+    let mut last_query = Instant::now();
+    let mut last_spawn = Instant::now();
+    let mut last_node = node;
     let mut last_glide = Instant::now();
 
     loop {
@@ -777,6 +783,15 @@ fn main() {
                             note_offs.push((now + len, ch, note));
                         }
                     }
+                }
+            }
+            Ok(Ev::Lost) => {
+                // not right after a spawn or patch swap: the new node may not exist yet
+                if spawn && last_spawn.elapsed() > Duration::from_secs(3) {
+                    last_spawn = Instant::now();
+                    send(osc::msg("/g_new", &[Arg::I(1), Arg::I(0), Arg::I(0)]));
+                    send(osc::msg("/s_new", &synth_args(&s, &s.def, node, 0, 1)));
+                    println!("synth node {node} missing: started {} again", s.def);
                 }
             }
             Ok(Ev::Mark(m, i)) => {
@@ -999,6 +1014,11 @@ fn main() {
             }
         }
         let now = Instant::now();
+        if node != last_node { last_node = node; last_spawn = now; } // a patch swap just started a new node
+        if spawn && now.duration_since(last_query) >= Duration::from_secs(1) {
+            last_query = now;
+            send(osc::msg("/n_query", &[Arg::I(node)]));
+        }
         // clock out: stop when the synth stops playing
         if clock_running && (!s.play_on() || last_clk.map_or(true, |t| now.duration_since(t) > Duration::from_secs(1))) {
             outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false;

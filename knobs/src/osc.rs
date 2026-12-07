@@ -37,6 +37,11 @@ pub fn bundle(msgs: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
+/// A `/fail` reply from scsynth for command `cmd` (e.g. "/n_query").
+pub fn is_fail(msg: &[u8], cmd: &str) -> bool {
+    msg.starts_with(b"/fail\0") && msg.windows(cmd.len() + 1).any(|w| &w[..cmd.len()] == cmd.as_bytes() && w[cmd.len()] == 0)
+}
+
 /// If `msg` is an OSC message to `addr`, all its arguments as floats (f or i).
 pub fn parse_floats(msg: &[u8], addr: &str) -> Option<Vec<f32>> {
     let str_end = |from: usize| msg.get(from..)?.iter().position(|&b| b == 0).map(|p| from + p);
@@ -74,6 +79,16 @@ pub fn parse_last_float(msg: &[u8], addr: &str) -> Option<f32> {
         p += 4;
     }
     last
+}
+
+#[cfg(test)]
+mod fail_tests {
+    #[test] fn fail_reply() {
+        let m = super::msg("/fail", &[super::Arg::S("/n_query"), super::Arg::S("Node 3000 not found")]);
+        assert!(super::is_fail(&m, "/n_query"));
+        assert!(!super::is_fail(&m, "/n_set"));
+        assert!(!super::is_fail(&super::msg("/n_info", &[super::Arg::I(3000)]), "/n_query"));
+    }
 }
 
 #[cfg(test)]
