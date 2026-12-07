@@ -42,6 +42,8 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config libsndfile1-dev libasound2-dev libudev-dev \
             libfftw3-dev libjack-jackd2-dev
+          # 3.11.2's submodules use git:// URLs, which GitHub no longer serves
+          git config --global url."https://github.com/".insteadOf git://github.com/
           git clone --depth 1 -b Version-3.11.2 --recurse-submodules --shallow-submodules \
             https://github.com/supercollider/supercollider.git sc
           cmake -S sc -B build -DCMAKE_BUILD_TYPE=Release \
