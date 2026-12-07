@@ -1,26 +1,57 @@
-# bc_perf layout. Knobs 1-16 = page 1, 17-32 = page 2 (L1/R1 switch pages).
-# name:step shows REST / TIE / the note; name:scale shows the scale name.
-# The @ lines define the step decoding. bc_perf.scd reads them when compiling and
+# bc_perf layout: six pages of 16 knobs (L1/R1 switch pages).
+# Pages 3-6 have one row per track: BASS, LEAD, BELL, PERC.
+# name:step shows REST / TIE / the nearest note and cents; name:tuning the tuning name.
+# The @ lines define the palette decoding. bc_perf.scd reads them when compiling and
 # bcknobs reads them for the screen, so the notes shown are the notes played.
 @root 48
-@octaves 2
+@octaves 3
 @rest 0.03
 @tie 0.97
-@scale MAJOR 0 2 4 5 7 9 11
-@scale MINOR 0 2 3 5 7 8 10
-@scale MAJPENT 0 2 4 7 9
-@scale MINPENT 0 3 5 7 10
-@scale DORIAN 0 2 3 5 7 9 10
-@scale CHROMA 0 1 2 3 4 5 6 7 8 9 10 11
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A palette knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
 
+# page 1 MAIN: the first row is the original bc_perf voice
 filter resonance delay feedback
-amp tempo scale:scale -
-- - - -
-- - - -
+amp tempo tuning:tuning width
+density drift swing reverb
+detune sub glide fm
 
-s1:step s2:step s3:step s4:step
-s5:step s6:step s7:step s8:step
-s9:step s10:step s11:step s12:step
-s13:step s14:step s15:step s16:step
+# page 2 PALETTE: 16 notes the tracks call by index (framed: the lead's current slot)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
 
-b1=play b2=freeze
+# page 3 RHYTHM: euclidean HITS over LEN steps (1-16), ROT rotates, DIV = 1 2 3 4 6 8
+bass_hits bass_len bass_rot bass_div
+lead_hits lead_len lead_rot lead_div
+bell_hits bell_len bell_rot bell_div
+perc_hits perc_len perc_rot perc_div
+
+# page 4 INDEX: SIZE slots from FROM, walked by STRIDE, reordered by PERM (0 = in order)
+bass_size bass_from bass_stride bass_perm
+lead_size lead_from lead_stride lead_perm
+bell_size bell_from bell_stride bell_perm
+perc_size perc_from perc_stride perc_perm
+
+# page 5 MOTION: SHAPE 0 fwd / .33 ping-pong / .67 accumulate / 1 random,
+# PROB chance per hit, OCTAVE -2..+2, DRIFT chance of a new permutation per cycle
+bass_shape bass_prob bass_octave bass_drift
+lead_shape lead_prob lead_octave lead_drift
+bell_shape bell_prob bell_octave bell_drift
+perc_shape perc_prob perc_octave perc_drift
+
+# page 6 SOUND (lead tone = filter envelope amount)
+bass_tone bass_decay bass_level bass_send
+lead_tone lead_decay lead_level lead_send
+bell_tone bell_decay bell_level bell_send
+perc_tone perc_decay perc_level perc_send
+
+b1=play b2=freeze b3=t_mutate:trig b4=fill:hold

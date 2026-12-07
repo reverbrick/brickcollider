@@ -54,26 +54,51 @@ pub struct KnobMap { pub name: String, pub default: f32, pub hint: Hint }
 
 /// Step decoding from the map's @ lines (the patch's .scd reads the same lines).
 #[derive(Clone, PartialEq, Debug)]
-pub struct Music { pub root: i32, pub octaves: i32, pub rest: f32, pub tie: f32, pub scales: Vec<(String, Vec<i32>)> }
+pub struct Music { pub root: i32, pub octaves: i32, pub rest: f32, pub tie: f32, pub scales: Vec<Tuning> }
+
+/// A tuning: step offsets in cents within one period, and the period (1200 = octave).
+/// No steps = FREE: the knob sweeps pitch continuously over `octaves` octaves.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tuning { pub name: String, pub steps: Vec<f32>, pub period: f32 }
 
 impl Default for Music {
-    fn default() -> Self { Music { root: 48, octaves: 2, rest: 0.03, tie: 0.97, scales: vec![("CHROMA".into(), (0..12).collect())] } }
+    fn default() -> Self { Music { root: 48, octaves: 2, rest: 0.03, tie: 0.97,
+        scales: vec![Tuning { name: "CHROMA".into(), steps: (0..12).map(|d| d as f32 * 100.0).collect(), period: 1200.0 }] } }
 }
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+/// `6/5` -> 315.6 cents, `700` -> 700 cents.
+fn cents(t: &str) -> Option<f32> {
+    match t.split_once('/') {
+        Some((a, b)) => { let (a, b) = (a.parse::<f32>().ok()?, b.parse::<f32>().ok()?); (a > 0.0 && b > 0.0).then(|| 1200.0 * (a / b).log2()) }
+        None => t.parse().ok(),
+    }
+}
+
 impl Music {
     pub fn scale_index(&self, v: f32) -> usize { ((v * self.scales.len() as f32).floor().max(0.0) as usize).min(self.scales.len() - 1) }
-    pub fn scale_name(&self, v: f32) -> &str { &self.scales[self.scale_index(v)].0 }
-    /// Same arithmetic as the SynthDef: REST, TIE, or a note name like D#3 (MIDI 60 = C4).
+    pub fn scale_name(&self, v: f32) -> &str { &self.scales[self.scale_index(v)].name }
+    /// Cents above the root, the same arithmetic as the SynthDef; None for REST / TIE.
+    pub fn step_cents(&self, v: f32, scale_v: f32) -> Option<f32> {
+        if v < self.rest || v > self.tie { return None; }
+        let t = &self.scales[self.scale_index(scale_v)];
+        let norm = (v - self.rest) / (self.tie - self.rest);
+        if t.steps.is_empty() { return Some(norm * self.octaves as f32 * 1200.0); }
+        let len = t.steps.len() as i32;
+        let n = len * self.octaves;
+        let d = (norm * n as f32).floor().clamp(0.0, (n - 1) as f32) as i32;
+        Some(t.period * (d / len) as f32 + t.steps[(d % len) as usize])
+    }
+    /// REST, TIE, or the nearest note with its cents offset: C4, E4-14 (MIDI 60 = C4).
     pub fn step_label(&self, v: f32, scale_v: f32) -> String {
         if v < self.rest { return "REST".into(); }
-        if v > self.tie { return "TIE".into(); }
-        let sc = &self.scales[self.scale_index(scale_v)].1;
-        let n = sc.len() as i32 * self.octaves;
-        let d = (((v - self.rest) / (self.tie - self.rest)) * n as f32).floor().clamp(0.0, (n - 1) as f32) as i32;
-        let midi = self.root + 12 * (d / sc.len() as i32) + sc[(d % sc.len() as i32) as usize];
-        format!("{}{}", NOTE_NAMES[midi.rem_euclid(12) as usize], midi.div_euclid(12) - 1)
+        let Some(c) = self.step_cents(v, scale_v) else { return "TIE".into() };
+        let m = self.root as f32 + c / 100.0;
+        let n = m.round() as i32;
+        let off = ((m - n as f32) * 100.0).round() as i32;
+        let name = format!("{}{}", NOTE_NAMES[n.rem_euclid(12) as usize], n.div_euclid(12) - 1);
+        if off == 0 { name } else { format!("{name}{off:+}") }
     }
 }
 
@@ -95,8 +120,15 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
             "@rest" => if let Some(v) = num(1) { music.rest = v },
             "@tie" => if let Some(v) = num(1) { music.tie = v },
             "@scale" if w.len() > 2 => {
-                let degs: Vec<i32> = w[2..].iter().filter_map(|d| d.parse().ok()).collect();
-                if !degs.is_empty() { scales.push((w[1].to_string(), degs)); }
+                let steps: Vec<f32> = w[2..].iter().filter_map(|d| d.parse::<f32>().ok()).map(|d| d * 100.0).collect();
+                if !steps.is_empty() { scales.push(Tuning { name: w[1].to_string(), steps, period: 1200.0 }); }
+            }
+            // @tuning NAME v1 v2 ... period: ratios (6/5) or cents; the last value repeats
+            // the table (2/1 = octave). @tuning NAME alone = FREE, continuous pitch.
+            "@tuning" if w.len() > 1 => {
+                let mut v: Vec<f32> = w[2..].iter().filter_map(|t| cents(t)).collect();
+                let period = if v.len() > 1 { v.pop().unwrap() } else { v.clear(); 1200.0 };
+                scales.push(Tuning { name: w[1].to_string(), steps: v, period });
             }
             _ => eprintln!("map: ignoring {line}"),
         }
@@ -114,7 +146,7 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
             }
         } else {
             let (name, hint) = t.split_once(':').unwrap_or((t, ""));
-            let hint = match hint { "step" => Hint::Step, "scale" => Hint::Scale, _ => Hint::Value };
+            let hint = match hint { "step" => Hint::Step, "scale" | "tuning" => Hint::Scale, _ => Hint::Value };
             knobs.push(if name == "-" { None } else { find(name).map(|(name, default)| KnobMap { name, default, hint }) });
         }
     }
@@ -154,6 +186,20 @@ mod tests {
         assert_eq!(m.step_label(0.03 + 7.5 / 14.0 * 0.94, 0.75), "C4");
         assert_eq!(m.step_label(0.03 + 2.5 / 14.0 * 0.94, 0.75), "D#3");
         assert_eq!(m.step_label(0.9699, 0.75), "A#4"); // top degree 13
+    }
+    #[test] fn tunings() {
+        let def = Def { name: "x".into(), controls: vec![] };
+        let l = layout(&def, Some("@root 60\n@octaves 1\n@tuning JUST 1/1 6/5 3/2 2/1\n@tuning FREE\n@tuning BP 0 146.3 3/1"));
+        let m = &l.music;
+        assert_eq!(m.scales.len(), 3);
+        assert_eq!(m.scale_name(0.0), "JUST"); assert_eq!(m.scale_name(0.5), "FREE"); assert_eq!(m.scale_name(0.9), "BP");
+        let at = |d: f32, n: f32| 0.03 + (d + 0.5) / n * 0.94;
+        assert_eq!(m.step_label(at(0.0, 3.0), 0.0), "C4");
+        assert_eq!(m.step_label(at(1.0, 3.0), 0.0), "D#4+16");   // 6/5 = 315.6 cents
+        assert_eq!(m.step_label(at(2.0, 3.0), 0.0), "G4+2");     // 3/2 = 702 cents
+        assert_eq!(m.step_label(0.5, 0.5), "F#4");               // FREE: halfway up one octave
+        assert!((m.scales[2].period - 1902.0).abs() < 0.1);
+        assert_eq!(m.step_label(0.99, 0.0), "TIE");
     }
     fn pstr(b: &mut Vec<u8>, s: &str) { b.push(s.len() as u8); b.extend_from_slice(s.as_bytes()); }
     fn fake() -> Vec<u8> {
