@@ -17,11 +17,16 @@
 //! 1/10), Y = record to <bundle>/recordings/rec-NNN.wav, SELECT = PROGRAMS,
 //! SELECT+START = quit.
 //!
-//! PROGRAMS: 16 snapshots (patch + values) in <bundle>/programs/NN.prog. Moving knob n
-//! morphs from the current sound towards program n (turn it further for more), A loads
-//! it, START twice stores the current sound there, L1/R1 glide to the previous/next
-//! stored program over the SYS morph time, B or SELECT goes back. A program of
-//! another patch switches the patch.
+//! PROGRAMS (SELECT): 16 patch slots, each a patch with 16 sets of its values, in
+//! <bundle>/programs/PP/ (see programs.rs). X switches between the two grids:
+//!   SETS     the current patch's sets. Moving knob n morphs from the current sound
+//!            towards set n (turn it further for more), A loads it, START twice
+//!            stores the current sound there, L1/R1 glide to the previous/next stored
+//!            set over the SYS morph time.
+//!   PATCHES  knob n picks slot n, A loads it (its last used set), START twice puts
+//!            the current patch and sound there (as its set 1), L1/R1 load the
+//!            previous/next slot.
+//! B or SELECT goes back. bcknobs starts in the last used patch and set.
 //!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
@@ -139,8 +144,17 @@ enum Ev {
     Note(Vec<f32>),       // track, 3 notes, voices, length, velocity
 }
 
-/// The PROGRAMS page: selected cell, START pressed once (store armed), stored defs.
-struct ProgView { sel: usize, armed: bool, list: Vec<Option<String>> }
+/// The PROGRAMS page: which grid, selected cell, START pressed once (store armed),
+/// the current patch's stored sets and every slot's patch.
+struct ProgView { patches: bool, sel: usize, armed: bool, sets: Vec<bool>, slots: Vec<Option<String>> }
+
+impl ProgView {
+    fn new(s: &State, progs: &Path, patches: bool) -> ProgView {
+        let sets = s.patch.map_or(vec![false; programs::COUNT], |p| programs::sets(progs, p));
+        let sel = if patches { s.patch } else { s.program }.unwrap_or(0);
+        ProgView { patches, sel, armed: false, sets, slots: programs::patches(progs) }
+    }
+}
 
 /// A morph from the sound as it was (`from`) towards a stored program: by a knob on the
 /// PROGRAMS page (`start` = where that knob was), or a timed glide.
@@ -165,7 +179,8 @@ struct State {
     step: Option<usize>, // palette slot from the synth's /step replies
     seq: Option<usize>,  // sequence step from /seq replies
     view: Option<ProgView>,
-    program: Option<usize>, // last loaded or stored program
+    patch: Option<usize>,   // patch slot playing
+    program: Option<usize>, // its set last loaded or stored
     morph: Option<Morph>,
     fine: bool,
     rec: Option<(Instant, String)>,
@@ -343,10 +358,17 @@ fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
 fn draw_header(fb: &mut fb::Fb, s: &State, now: Instant) {
     fb.rect(0, 0, fb.w, HEADER_H, BG);
     if let Some(v) = &s.view {
-        fb.text(16, 14, 3, GREEN, "PROGRAMS");
-        let (txt, col) = if v.armed { (format!("START AGAIN: STORE {} TO {:02}   B: CANCEL", s.def.to_uppercase(), v.sel + 1), RED) }
-            else if let Some(m) = &s.morph { (format!("{} TO {:02}  {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.target + 1, m.amount * 100.0), CYAN) }
-            else { ("KNOB MORPH  A LOAD  START STORE  L1/R1 GLIDE  B BACK".to_string(), NAME) };
+        let title = if v.patches { "PATCHES".to_string() } else { format!("SETS {}", s.patch.map_or("--".into(), |p| format!("{:02}", p + 1))) };
+        fb.text(16, 14, 3, GREEN, &title);
+        let (txt, col) = if v.armed {
+            if v.patches {
+                let lose = v.slots.get(v.sel).cloned().flatten().is_some_and(|d| d != s.def);
+                (format!("START AGAIN: {} TO PATCH {:02}{}", s.def.to_uppercase(), v.sel + 1, if lose { ", OLD SETS TO TRASH" } else { "" }), RED)
+            } else { (format!("START AGAIN: STORE TO SET {:02}   B: CANCEL", v.sel + 1), RED) }
+        }
+            else if let Some(m) = &s.morph { (format!("{} TO SET {:02}  {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.target + 1, m.amount * 100.0), CYAN) }
+            else if v.patches { ("KNOB PICK  A LOAD  START STORE  X SETS".to_string(), NAME) }
+            else { (format!("{}  KNOB MORPH  A LOAD  START STORE  X PATCHES", s.def.to_uppercase()), NAME) };
         fb.text(180, 18, 2, col, &txt);
         draw_status(fb, s, now);
         return;
@@ -405,16 +427,21 @@ fn draw_prog_cell(fb: &mut fb::Fb, s: &State, v: &ProgView, k: usize) {
     let (x, y) = ((k % 4) * cw, HEADER_H + (k / 4) * ch);
     fb.rect(x, y, cw, ch, BG);
     let (ix, iy, iw, ih) = (x + 4, y + 4, cw - 8, ch - 8);
-    let loaded = s.program == Some(k);
+    let loaded = if v.patches { s.patch == Some(k) } else { s.program == Some(k) };
     let frame = if v.sel == k { Some(if v.armed { RED } else { CYAN }) } else if loaded { Some(GREEN) } else { None };
     if let Some(c) = frame { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, c); }
-    let def = v.list.get(k).cloned().flatten();
-    fb.rect(ix, iy, iw, ih, if def.is_some() { CELL } else { CELL_EMPTY });
+    let full = if v.patches { v.slots.get(k).is_some_and(|d| d.is_some()) } else { v.sets.get(k).copied().unwrap_or(false) };
+    fb.rect(ix, iy, iw, ih, if full { CELL } else { CELL_EMPTY });
     fb.text(ix + 12, iy + 12, 3, NAME, &format!("{:02}", k + 1));
-    match def {
-        Some(d) => { let d: String = d.to_uppercase().chars().take(9).collect(); fb.text(ix + 12, iy + 60, 4, VALUE, &d); }
-        None => { fb.text(ix + 12, iy + 60, 3, DIM, "EMPTY"); }
+    if v.patches {
+        match v.slots.get(k).cloned().flatten() {
+            Some(d) => { let d: String = d.to_uppercase().chars().take(9).collect(); fb.text(ix + 12, iy + 60, 4, VALUE, &d); }
+            None => { fb.text(ix + 12, iy + 60, 3, DIM, "EMPTY"); }
+        }
+        if loaded { fb.text(ix + 12, iy + ih - 40, 3, GREEN, "PLAYING"); }
+        return;
     }
+    if full { fb.text(ix + 12, iy + 60, 4, VALUE, &format!("SET {:02}", k + 1)); } else { fb.text(ix + 12, iy + 60, 3, DIM, "EMPTY"); }
     match &s.morph {
         Some(m) if m.target == k => {
             fb.text(ix + 12, iy + ih - 40, 3, CYAN, &format!("{} {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.amount * 100.0));
@@ -481,22 +508,52 @@ fn morph_values(m: &Morph, toggles: &[String]) -> Vec<(String, f32)> {
 
 fn toggles(s: &State) -> Vec<String> { s.buttons.iter().filter(|b| b.map.mode == Mode::Toggle).map(|b| b.map.name.clone()).collect() }
 
-/// Program n: same patch = set the values; another patch = switch to it (needs --spawn).
-fn load_program(s: &mut State, n: usize, progs: &Path, dir: &Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
-    let Some(p) = programs::load(progs, n) else { println!("program {:02}: empty", n + 1); return false };
-    if p.def == s.def {
-        apply_values(s, &p.values, *node, send);
+/// Play `def` with `values`: same patch = set the values; another patch = swap to it
+/// (needs --spawn), the SYS page kept.
+fn switch_to(s: &mut State, def: &str, values: &[(String, f32)], dir: &Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
+    if def == s.def {
+        apply_values(s, values, *node, send);
     } else if spawn {
-        let _ = std::fs::write(PATCH_FILE, format!("{}\n", p.def));
-        let mut carry = p.values.clone();
+        let _ = std::fs::write(PATCH_FILE, format!("{def}\n"));
+        let mut carry = values.to_vec();
         carry.extend(s.params.iter().flatten().filter(|q| q.name.starts_with("sys_")).map(|q| (q.name.clone(), q.value)));
-        if let Err(e) = swap(s, dir, &p.def, &carry, node, send, now) { eprintln!("program {:02}: {e}", n + 1); return false; }
-    } else { eprintln!("program {:02} is {}: switching patches needs --spawn", n + 1, p.def); return false; }
+        if let Err(e) = swap(s, dir, def, &carry, node, send, now) { eprintln!("{def}: {e}"); return false; }
+    } else { eprintln!("{def}: switching patches needs --spawn"); return false; }
     s.unpick();
-    s.program = Some(n);
     s.morph = None;
-    println!("program {:02} loaded ({})", n + 1, p.def);
     true
+}
+
+/// Set n of the current patch slot.
+fn load_set(s: &mut State, n: usize, progs: &Path, dir: &Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
+    let Some(p) = s.patch else { return false };
+    let Some(prog) = programs::load(progs, p, n) else { println!("set {:02}: empty", n + 1); return false };
+    if !switch_to(s, &prog.def, &prog.values, dir, node, send, spawn, now) { return false; }
+    s.program = Some(n);
+    let _ = programs::set_last(progs, p, n);
+    println!("patch {:02} set {:02} loaded ({})", p + 1, n + 1, prog.def);
+    true
+}
+
+/// Patch slot p with its last used set (else its first stored set, else the patch's defaults).
+fn load_patch(s: &mut State, p: usize, progs: &Path, dir: &Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
+    let Some(def) = programs::patch_def(progs, p) else { println!("patch {:02}: empty", p + 1); return false };
+    let stored = programs::sets(progs, p);
+    let n = programs::last_set(progs, p).filter(|&n| stored[n]).or_else(|| stored.iter().position(|&x| x));
+    let values = n.and_then(|n| programs::load(progs, p, n)).map(|x| x.values).unwrap_or_default();
+    if !switch_to(s, &def, &values, dir, node, send, spawn, now) { return false; }
+    s.patch = Some(p);
+    s.program = n;
+    println!("patch {:02} loaded ({def}), set {}", p + 1, n.map_or("--".into(), |n| format!("{:02}", n + 1)));
+    true
+}
+
+/// Keep `patch` pointing at a slot that holds the running def (after a hot reload).
+fn fix_patch(s: &mut State, progs: &Path) {
+    if s.patch.and_then(|p| programs::patch_def(progs, p)).as_deref() != Some(s.def.as_str()) {
+        s.patch = programs::find(progs, &s.def);
+        s.program = None;
+    }
 }
 
 /// Recording: a 2-channel 24-bit WAV of the main output, written by scsynth (DiskOut in
@@ -524,7 +581,8 @@ fn load_system(progs: &Path) -> Vec<(String, f32)> {
 }
 
 fn save_system(s: &State, progs: &Path) {
-    let values = s.params.iter().flatten().filter(|p| p.name.starts_with("sys_")).map(|p| (p.name.clone(), p.value)).collect();
+    let mut values: Vec<(String, f32)> = s.params.iter().flatten().filter(|p| p.name.starts_with("sys_")).map(|p| (p.name.clone(), p.value)).collect();
+    if let Some(p) = s.patch { values.push(("slot_patch".into(), (p + 1) as f32)); }
     let _ = std::fs::create_dir_all(progs);
     let _ = std::fs::write(progs.join("system.txt"), programs::format(&programs::Program { def: "system".into(), values }));
 }
@@ -562,16 +620,41 @@ fn main() {
     let bundle = synthdefs.parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
     let progs = progs.unwrap_or_else(|| bundle.join("programs"));
     let recs = bundle.join("recordings");
+    // patch slots: on first run, every patch with a map (the --def one first)
+    let mut available: Vec<String> = std::fs::read_dir(&synthdefs).map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".map").map(String::from)).filter(|n| synthdefs.join(format!("{n}.scsyndef")).exists()).collect()).unwrap_or_default();
+    available.sort();
+    available.sort_by_key(|n| *n != def);
+    if let Err(e) = programs::setup(&progs, &available) { eprintln!("programs: {e}"); }
+    // resume the last used patch slot and its set (with --spawn)
+    let system = load_system(&progs);
+    let mut start_values = system.clone();
+    let mut start_patch = None;
+    if let Some(p) = find(&system, "slot_patch").map(|v| v as usize).filter(|&p| (1..=programs::COUNT).contains(&p)).map(|p| p - 1) {
+        if let Some(d) = programs::patch_def(&progs, p).filter(|d| spawn && synthdefs.join(format!("{d}.scsyndef")).exists()) {
+            def = d;
+            start_patch = Some(p);
+        }
+    }
+    let start_patch = start_patch.or_else(|| programs::find(&progs, &def));
+    let start_set = start_patch.and_then(|p| programs::last_set(&progs, p).filter(|&n| programs::load(&progs, p, n).is_some()).map(|n| (p, n)));
+    if let Some(prog) = start_set.and_then(|(p, n)| programs::load(&progs, p, n)) { start_values.extend(prog.values); }
     let (sd, layout) = synthdef::load(&synthdefs, &def).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
     let now = Instant::now();
     let patch_pages = layout.knobs.len().div_ceil(16);
-    let params = build_params(layout.knobs, &load_system(&progs), now);
+    let params = build_params(layout.knobs, &start_values, now);
     let mut s = State {
         def: sd.name.clone(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params,
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
-        view: None, program: None, morph: None, fine: false, rec: None,
+        view: None, patch: None, program: None, morph: None, fine: false, rec: None,
     };
+    s.patch = start_patch;
+    s.program = start_set.map(|(_, n)| n);
+    for b in s.buttons.iter_mut().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
+        if let Some(v) = find(&start_values, &b.map.name) { b.on = v > 0.5; }
+    }
+    if let Some(p) = s.patch { println!("patch {:02}, set {}", p + 1, s.program.map_or("--".into(), |n| format!("{:02}", n + 1))); }
     let names: Vec<&str> = s.params.iter().map(|p| p.as_ref().map_or("-", |p| p.name.as_str())).collect();
     println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, s.pages, names.join(" "), button_names(&s));
 
@@ -716,6 +799,15 @@ fn main() {
                 match code {
                     input::BTN_SELECT if value != 2 => { if down { combo = false } else if !combo { tap_select = true } select = down; }
                     input::BTN_START => { start = down; if down && select { combo = true } }
+                    input::BTN_X if value != 2 && s.view.is_some() => {
+                        if down { // PROGRAMS: switch grid
+                            let patches = !s.view.as_ref().is_some_and(|v| v.patches);
+                            s.view = Some(ProgView::new(&s, &progs, patches));
+                            if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; }
+                            header_dirty = true; cells_dirty = [true; 16];
+                        }
+                        continue;
+                    }
                     input::BTN_X if value != 2 => { if s.fine != down { s.fine = down; s.unpick(); header_dirty = true; cells_dirty = [true; 16]; } }
                     _ => {}
                 }
@@ -734,14 +826,15 @@ fn main() {
                     continue;
                 }
                 if tap_select { // SELECT: open / close the PROGRAMS page
-                    s.view = match s.view { Some(_) => None, None => Some(ProgView { sel: s.program.unwrap_or(0), armed: false, list: programs::list(&progs) }) };
+                    s.view = match s.view { Some(_) => None, None => Some(ProgView::new(&s, &progs, false)) };
                     if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; }
                     s.unpick();
                     header_dirty = true; cells_dirty = [true; 16];
                     continue;
                 }
-                if let Some(sel) = s.view.as_ref().map(|v| v.sel) {
+                if let Some((sel, on_patches)) = s.view.as_ref().map(|v| (v.sel, v.patches)) {
                     let mut target = None;
+                    let n = programs::COUNT;
                     match code {
                         input::BTN_A if down => target = Some(sel),
                         input::BTN_B if down => {
@@ -750,29 +843,49 @@ fn main() {
                         }
                         input::BTN_START if down && !select => {
                             let armed = s.view.as_ref().is_some_and(|v| v.armed);
-                            if armed {
-                                match programs::save(&progs, sel, &s.snapshot()) {
-                                    Ok(()) => { println!("program {:02} stored ({})", sel + 1, s.def); s.program = Some(sel); s.morph = None; }
-                                    Err(e) => eprintln!("program {:02}: {e}", sel + 1),
+                            if !armed { if let Some(v) = s.view.as_mut() { v.armed = true; } }
+                            else if on_patches { // the current patch and sound to slot sel, as its set 1
+                                let r = programs::assign(&progs, sel, &s.def).and_then(|_| programs::save(&progs, sel, 0, &s.snapshot())).and_then(|_| programs::set_last(&progs, sel, 0));
+                                match r {
+                                    Ok(()) => { println!("patch {:02} stored ({}), set 01", sel + 1, s.def); s.patch = Some(sel); s.program = Some(0); s.morph = None; save_system(&s, &progs); }
+                                    Err(e) => eprintln!("patch {:02}: {e}", sel + 1),
                                 }
-                                if let Some(v) = s.view.as_mut() { v.armed = false; v.list = programs::list(&progs); }
-                            } else if let Some(v) = s.view.as_mut() { v.armed = true; }
+                                s.view = Some(ProgView { sel, ..ProgView::new(&s, &progs, true) });
+                            } else {
+                                if s.patch.is_none() { // a patch without a slot yet: the first free one
+                                    let free = programs::patches(&progs).iter().position(|d| d.is_none());
+                                    if let Some(p) = free { if programs::assign(&progs, p, &s.def).is_ok() { s.patch = Some(p); } }
+                                }
+                                match s.patch {
+                                    Some(p) => match programs::save(&progs, p, sel, &s.snapshot()).and_then(|_| programs::set_last(&progs, p, sel)) {
+                                        Ok(()) => { println!("patch {:02} set {:02} stored ({})", p + 1, sel + 1, s.def); s.program = Some(sel); s.morph = None; save_system(&s, &progs); }
+                                        Err(e) => eprintln!("set {:02}: {e}", sel + 1),
+                                    },
+                                    None => eprintln!("no free patch slot for {}", s.def),
+                                }
+                                s.view = Some(ProgView { sel, ..ProgView::new(&s, &progs, false) });
+                            }
+                        }
+                        input::BTN_L1 | input::BTN_R1 if down && on_patches => {
+                            let slots = s.view.as_ref().map(|v| v.slots.clone()).unwrap_or_default();
+                            let from = s.patch.unwrap_or(sel);
+                            target = (1..=n).map(|d| if code == input::BTN_R1 { (from + d) % n } else { (from + n - d) % n })
+                                .find(|&i| slots.get(i).is_some_and(|d| d.is_some()));
                         }
                         input::BTN_L1 | input::BTN_R1 if down => {
-                            let list = s.view.as_ref().map(|v| v.list.clone()).unwrap_or_default();
+                            let sets = s.view.as_ref().map(|v| v.sets.clone()).unwrap_or_default();
                             let from = s.morph.as_ref().map(|m| m.target).or(s.program).unwrap_or(sel);
-                            let n = programs::COUNT;
                             let next = (1..=n).map(|d| if code == input::BTN_R1 { (from + d) % n } else { (from + n - d) % n })
-                                .find(|&i| list.get(i).is_some_and(|d| d.is_some()));
-                            if let Some(t) = next {
-                                match programs::load(&progs, t) {
-                                    Some(p) if p.def == s.def => {
+                                .find(|&i| sets.get(i).copied().unwrap_or(false));
+                            if let (Some(t), Some(p)) = (next, s.patch) {
+                                match programs::load(&progs, p, t) {
+                                    Some(prog) if prog.def == s.def => {
                                         let secs = Hint::exp(s.get("sys_morph"), 0.5, 120.0);
-                                        s.morph = Some(Morph { target: t, from: s.carry(), to: p, amount: 0.0, start: None, glide: Some((Instant::now(), secs)) });
+                                        s.morph = Some(Morph { target: t, from: s.carry(), to: prog, amount: 0.0, start: None, glide: Some((Instant::now(), secs)) });
                                         s.unpick();
-                                        println!("glide to program {:02} over {secs:.1} s", t + 1);
+                                        println!("glide to set {:02} over {secs:.1} s", t + 1);
                                     }
-                                    _ => target = Some(t), // another patch: switch at once
+                                    _ => target = Some(t),
                                 }
                                 if let Some(v) = s.view.as_mut() { v.sel = t; v.armed = false; }
                             }
@@ -780,8 +893,13 @@ fn main() {
                         _ => {}
                     }
                     if let Some(t) = target {
-                        if load_program(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) { watched = watch_key(&synthdefs, &s.def); }
-                        if let Some(v) = s.view.as_mut() { v.sel = t; v.armed = false; }
+                        let ok = if on_patches { load_patch(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) }
+                            else { load_set(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) };
+                        if ok { watched = watch_key(&synthdefs, &s.def); save_system(&s, &progs); }
+                        // after loading a patch, show its sets
+                        // A on a patch then shows its sets; L1/R1 stay on PATCHES
+                        let to_sets = on_patches && ok && code == input::BTN_A;
+                        s.view = Some(if to_sets { ProgView::new(&s, &progs, false) } else { ProgView { sel: t, ..ProgView::new(&s, &progs, on_patches) } });
                     }
                     if s.view.is_none() { s.unpick(); }
                     header_dirty = true; cells_dirty = [true; 16];
@@ -812,17 +930,22 @@ fn main() {
                     let mut kn = s.knobs[k];
                     if let Some(prev) = kn.raw { if prev.abs_diff(raw) < DEADBAND { continue; } }
                     let pos = raw as f32 / 16383.0;
-                    if s.view.is_some() { // PROGRAMS page: knob n morphs towards program n
+                    if s.view.is_some() { // PROGRAMS page: knob n picks cell n; on SETS it morphs towards set n
                         if let Some(v) = s.view.as_mut() { if v.sel != k { cells_dirty[v.sel] = true; v.sel = k; v.armed = false; } }
+                        if s.view.as_ref().is_some_and(|v| v.patches) {
+                            s.knobs[k].raw = Some(raw);
+                            cells_dirty[k] = true; header_dirty = true;
+                            continue;
+                        }
                         let same = s.morph.as_ref().is_some_and(|m| m.target == k && m.glide.is_none());
                         if !same {
-                            s.morph = programs::load(&progs, k).filter(|p| p.def == s.def)
+                            s.morph = s.patch.and_then(|p| programs::load(&progs, p, k)).filter(|p| p.def == s.def)
                                 .map(|p| Morph { target: k, from: s.carry(), to: p, amount: 0.0, start: Some(pos), glide: None });
                         } else if let Some(mut m) = s.morph.take() {
                             let p0 = m.start.unwrap_or(pos);
                             m.amount = ((pos - p0).abs() / p0.max(1.0 - p0).max(0.05)).clamp(0.0, 1.0);
                             { let v = morph_values(&m, &toggles(&s)); apply_values(&mut s, &v, node, &send); }
-                            if m.amount >= 0.999 { s.program = Some(k); }
+                            if m.amount >= 0.999 && s.program != Some(k) { s.program = Some(k); if let Some(p) = s.patch { let _ = programs::set_last(&progs, p, k); } }
                             s.morph = Some(m);
                         }
                         s.knobs[k].raw = Some(raw);
@@ -888,7 +1011,11 @@ fn main() {
             if let Some((t0, secs)) = m.glide {
                 m.amount = (now.duration_since(t0).as_secs_f32() / secs.max(0.01)).min(1.0);
                 { let v = morph_values(&m, &toggles(&s)); apply_values(&mut s, &v, node, &send); }
-                if m.amount >= 1.0 { s.program = Some(m.target); println!("glide done: program {:02}", m.target + 1); }
+                if m.amount >= 1.0 {
+                    s.program = Some(m.target);
+                    if let Some(p) = s.patch { let _ = programs::set_last(&progs, p, m.target); }
+                    println!("glide done: set {:02}", m.target + 1);
+                }
                 else { s.morph = Some(m); }
                 header_dirty = true;
                 if s.view.is_some() { cells_dirty = [true; 16]; } else { for (k, d) in cells_dirty.iter_mut().enumerate() { if s.params.get(s.page * 16 + k).is_some_and(|p| p.is_some()) { *d = true; } } }
@@ -928,7 +1055,7 @@ fn main() {
                 let carry = s.carry();
                 match swap(&mut s, &synthdefs, &key.0, &carry, &mut node, &send, now) {
                     Err(e) => eprintln!("reload: {e}"),
-                    Ok(()) => { header_dirty = true; cells_dirty = [true; 16]; }
+                    Ok(()) => { fix_patch(&mut s, &progs); header_dirty = true; cells_dirty = [true; 16]; }
                 }
             }
         }
