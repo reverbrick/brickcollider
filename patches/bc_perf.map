@@ -40,6 +40,21 @@ s5:slot s6:slot s7:slot s8:slot
 s9:slot s10:slot s11:slot s12:slot
 s13:slot s14:slot s15:slot s16:slot
 
+@page STEP-B
+# a second value per position, routed per track by BDEST (VOICE page): accent,
+# tone, decay, send or pan; 0.5 = no change
+b1 b2 b3 b4
+b5 b6 b7 b8
+b9 b10 b11 b12
+b13 b14 b15 b16
+
+@page GATE
+# per position: R4 R3 R2 = ratchets inside the step; S M L XL = 1/4, 1/2, 1, 2 steps long
+g1:R4/R3/R2/S/M/L/XL g2:R4/R3/R2/S/M/L/XL g3:R4/R3/R2/S/M/L/XL g4:R4/R3/R2/S/M/L/XL
+g5:R4/R3/R2/S/M/L/XL g6:R4/R3/R2/S/M/L/XL g7:R4/R3/R2/S/M/L/XL g8:R4/R3/R2/S/M/L/XL
+g9:R4/R3/R2/S/M/L/XL g10:R4/R3/R2/S/M/L/XL g11:R4/R3/R2/S/M/L/XL g12:R4/R3/R2/S/M/L/XL
+g13:R4/R3/R2/S/M/L/XL g14:R4/R3/R2/S/M/L/XL g15:R4/R3/R2/S/M/L/XL g16:R4/R3/R2/S/M/L/XL
+
 @page RHYTHM
 # euclidean HITS over LEN steps, ROT rotates, DIV divides the 16th clock
 bass_hits bass_len:1..16 bass_rot:0..15 bass_div:1/2/3/4/6/8
@@ -62,6 +77,14 @@ lead_shape:FWD/PING/ACC/RAND lead_src:PAL/SEQ lead_prob lead_drift
 bell_shape:FWD/PING/ACC/RAND bell_src:PAL/SEQ bell_prob bell_drift
 perc_shape:FWD/PING/ACC/RAND perc_src:PAL/SEQ perc_prob perc_drift
 
+@page VOICE
+# CHORD 1-3 voices SPREAD palette slots apart; FOLLOW shifts FROM by another track's
+# slot; BDEST routes the STEP-B values
+bass_chord:1/2/3 bass_spread:1..7 bass_follow:OFF/BASS/LEAD/BELL/PERC bass_bdest:OFF/ACC/TONE/DECAY/SEND/PAN
+lead_chord:1/2/3 lead_spread:1..7 lead_follow:OFF/BASS/LEAD/BELL/PERC lead_bdest:OFF/ACC/TONE/DECAY/SEND/PAN
+bell_chord:1/2/3 bell_spread:1..7 bell_follow:OFF/BASS/LEAD/BELL/PERC bell_bdest:OFF/ACC/TONE/DECAY/SEND/PAN
+perc_chord:1/2/3 perc_spread:1..7 perc_follow:OFF/BASS/LEAD/BELL/PERC perc_bdest:OFF/ACC/TONE/DECAY/SEND/PAN
+
 @page SOUND
 # lead tone = filter envelope amount; HOLD = level a tie holds at (perc: snare snap,
 # RELEASE perc: hat length)
@@ -75,5 +98,10 @@ bass_level bass_send bass_octave:-2..2 bass_pan
 lead_level lead_send lead_octave:-2..2 lead_pan
 bell_level bell_send bell_octave:-2..2 bell_pan
 perc_level perc_send perc_octave:-2..2 perc_pan
+
+@page PROCESS
+# a slow arc over PTIME minutes from play on: GROW sizes, DENSE density, PERM
+# permutations, or ALL; ARC up and down, RISE once, LOOP again and again
+proc:OFF/GROW/DENSE/PERM/ALL ptime:1..30 pshape:ARC/RISE/LOOP pdepth
 
 b1=play b2=freeze b3=t_mutate:trig b4=fill:hold

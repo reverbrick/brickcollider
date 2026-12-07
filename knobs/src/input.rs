@@ -4,6 +4,8 @@ use std::io::Read;
 
 pub const BTN_B: u16 = 304; // BTN_SOUTH
 pub const BTN_A: u16 = 305; // BTN_EAST
+pub const BTN_X: u16 = 307; // BTN_NORTH
+pub const BTN_Y: u16 = 308; // BTN_WEST
 pub const BTN_L1: u16 = 310;
 pub const BTN_R1: u16 = 311;
 pub const BTN_SELECT: u16 = 314;

@@ -60,6 +60,8 @@ var palInit = palDegs.collect { |d| restT + ((d + 0.5) / justN * (tieT - restT))
 // default sequence (slots, 0-based): steps 1-8 = the old arpeggio over slots 1-5
 var seqSlots = [0, 1, 2, 3, 4, 3, 2, 1, 0, 2, 4, 6, 5, 3, 1, 7];
 var seqInit = seqSlots.collect { |i| restT + ((i + 0.5) / 16 * (tieT - restT)) };
+// gate per position: R4 R3 R2 (ratchets in one step), S M L XL (1/4, 1/2, 1, 2 steps); default L
+var gateLabels = 7, gateInit = (5 + 0.5) / 7;
 // a knob that picks one of n choices: the same arithmetic as the screen
 var pick = { |v, n| (v * n).floor.clip(0, n - 1) };
 // 8 permutations for every size 1..16: perm 0 is in order, 1-7 fixed shuffles
@@ -72,32 +74,41 @@ var tracks = [\bass, \lead, \bell, \perc];
 var defaults = (
 	bass: (hits: 0.31, len: 1.0, rot: 0.0, div: 0.0, size: 0.133, from: 0.0, stride: 0.0, perm: 0.0,
 		shape: 0.0, src: 0.0, prob: 0.85, drift: 0.2, tone: 0.3, decay: 0.3, hold: 0.5, release: 0.3,
-		level: 0.5, send: 0.1, octave: 0.25, pan: 0.5),
+		level: 0.5, send: 0.1, octave: 0.25, pan: 0.5,
+		chord: 0.0, spread: 0.33, follow: 0.0, bdest: 0.0),
 	// every 8th note through sequence steps 1-8 = the old arpeggio; decay 0.44 = the old 0.25 s
 	lead: (hits: 1.0, len: 0.467, rot: 0.0, div: 0.2, size: 0.467, from: 0.0, stride: 0.0, perm: 0.0,
 		shape: 0.0, src: 1.0, prob: 1.0, drift: 0.1, tone: 0.0, decay: 0.44, hold: 0.4, release: 0.35,
-		level: 1.0, send: 1.0, octave: 0.5, pan: 0.5),
+		level: 1.0, send: 1.0, octave: 0.5, pan: 0.5,
+		chord: 0.0, spread: 0.33, follow: 0.0, bdest: 0.2),
 	bell: (hits: 0.4, len: 0.6, rot: 0.3, div: 0.4, size: 0.467, from: 0.267, stride: 0.143, perm: 0.0,
 		shape: 0.6, src: 0.0, prob: 0.6, drift: 0.3, tone: 0.4, decay: 0.5, hold: 0.35, release: 0.69,
-		level: 0.35, send: 0.6, octave: 0.75, pan: 0.725),
+		level: 0.35, send: 0.6, octave: 0.75, pan: 0.725,
+		chord: 0.0, spread: 0.33, follow: 0.0, bdest: 0.0),
 	// perc: HOLD = snare snap, RELEASE = hat length
 	perc: (hits: 0.5, len: 1.0, rot: 0.0, div: 0.0, size: 0.2, from: 0.0, stride: 0.0, perm: 0.0,
 		shape: 0.0, src: 0.0, prob: 0.9, drift: 0.1, tone: 0.5, decay: 0.4, hold: 0.5, release: 0.4,
-		level: 0.5, send: 0.05, octave: 0.5, pan: 0.5)
+		level: 0.5, send: 0.05, octave: 0.5, pan: 0.5,
+		chord: 0.0, spread: 0.33, follow: 0.0, bdest: 0.2)
 );
 
 SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_mutate = 0,
 	filter = 0.5, resonance = 0.2, delay = 0.3, feedback = 0.4,
 	tempo = 0.545, tuning = 0.214, width = 0.7,
 	density = 0.5, drift = 0.3, swing = 0.0, reverb = 0.1,
-	detune = 0.25, sub = 0.0, glide = 0.0, fm = 0.25|
+	detune = 0.25, sub = 0.0, glide = 0.0, fm = 0.25,
+	proc = 0.0, ptime = 0.2, pshape = 0.0, pdepth = 1.0,
+	ext = 0, t_clk = 0|
 
 	var pal = 16.collect { |i| ("p" ++ (i + 1)).asSymbol.kr(palInit[i]) };
 	var seq = 16.collect { |i| ("s" ++ (i + 1)).asSymbol.kr(seqInit[i]) };
+	var stepB = 16.collect { |i| ("b" ++ (i + 1)).asSymbol.kr(0.5) };
+	var gates = 16.collect { |i| ("g" ++ (i + 1)).asSymbol.kr(gateInit) };
 	var bpm = tempo.linlin(0, 1, 60, 170).lag(0.1);
-	var rate = bpm / 15;                                      // 16th notes per second
 	var reset = 1 - play;                                     // play on: everything restarts
-	var raw = Impulse.kr(rate) * play;
+	// clock: internal, or external 16ths (t_clk, sent by bcknobs from MIDI clock in)
+	var raw = Select.kr(ext, [Impulse.kr(bpm / 15), t_clk]) * play;
+	var rate = Select.kr(ext, [bpm / 15, 1 / Timer.kr(raw).clip(0.03, 2)]);  // 16ths per second
 	var rawN = PulseCount.kr(raw, reset);
 	// swing: every second 16th comes late, up to half a step
 	var clock = (raw * (rawN % 2)) + TDelay.kr(raw * (1 - (rawN % 2)), swing * 0.5 / rate);
@@ -105,8 +116,27 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 	var sIdx = (tuning * scales.size).floor.clip(0, scales.size - 1);
 	var permBuf = LocalBuf.newFrom(perms);
 	var mutN = PulseCount.kr(t_mutate);
+	// process: a slow arc over PTIME minutes (from play on) that grows, densifies or permutes
+	var pmode = pick.(proc, 5);                               // OFF GROW DENSE PERM ALL
+	var ph = Sweep.kr(play, 1 / ((1 + (ptime * 29).round) * 60));
+	var parc = Select.kr(pick.(pshape, 3), [1 - ((ph.frac * 2) - 1).abs, ph.clip(0, 1), ph.frac]) * pdepth;
+	var pon = { |m| ((pmode - m).abs < 0.5) + ((pmode - 4).abs < 0.5) };   // this mode or ALL
+	var dens = density + (pon.(2) * parc * (1 - density));
+	var prev = LocalIn.kr(4);                                 // every track's slot, one block ago
+	var slots = Array.newClear(4);
 	var mix = Silent.ar ! 2, send = Silent.ar ! 2;
 	var wet, in, verb;
+	// palette value -> cents above the root in the current tuning
+	var decode = { |v|
+		var norm = (v - restT) / (tieT - restT);
+		Select.kr(sIdx, scales.collect { |sc|
+			var steps = sc[0], period = sc[1], len = steps.size, nn = len * octaves;
+			var dd = (norm * nn).floor.clip(0, nn - 1);
+			if(len == 0) { norm * octaves * 1200 } { (period * (dd / len).floor) + Select.kr(dd % len, steps) }
+		})
+	};
+
+	SendReply.kr(raw, '/clk', play);                          // bcknobs: MIDI clock out
 
 	tracks.do { |t, ti|
 		var d = defaults[t];
@@ -116,6 +146,7 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 		var shape = ctl.(\shape), src = ctl.(\src), prob = ctl.(\prob), tdrift = ctl.(\drift);
 		var tone = ctl.(\tone), decay = ctl.(\decay), hold = ctl.(\hold), release = ctl.(\release);
 		var level = ctl.(\level), tsend = ctl.(\send), octave = ctl.(\octave), pan = ctl.(\pan);
+		var chord = ctl.(\chord), spread = ctl.(\spread), follow = ctl.(\follow), bdest = ctl.(\bdest);
 		var rel = release.linexp(0, 1, 0.02, 2.0);
 
 		// rhythm: euclidean k of n, rotated, clock-divided, through a coin
@@ -123,14 +154,16 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 		var k = (hits * n).round;
 		var r = (rot * 15).round;
 		var dv = Select.kr(pick.(div, 6), [1, 2, 3, 4, 6, 8]);
+		var stepDur = dv / rate;
 		var tclk = clock * ((tick % dv) < 1);
 		var pos = (tick / dv).floor % n;
 		var hit = (((pos + r) * k) % n) < k;
-		var pass = max(fill, TRand.kr(0, 1, tclk) < (prob * density * 2));
+		var pass = max(fill, TRand.kr(0, 1, tclk) < (prob * dens * 2));
 		var go = tclk * hit * pass;                           // this track plays its next index
 
 		// index: count notes, shape the count, stride and permute inside the subset
-		var sz = 1 + (size * 15).round;
+		var sz0 = 1 + (size * 15).round;
+		var sz = (sz0 + (pon.(1) * (parc * (16 - sz0)).round)).clip(1, 16);   // process GROW
 		var c = PulseCount.kr(go, reset) - 1;
 		var shp = pick.(shape, 4);
 		var ppLen = max(2 * sz - 2, 1), acLen = sz * (sz + 1) / 2;
@@ -147,8 +180,12 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 		var w = (q * s) % sz;
 		var wrap = go * (m < 1) * (c > 0);
 		var evo = PulseCount.kr(wrap * (TRand.kr(0, 1, wrap) < (tdrift * drift * 2)));
-		var pSel = ((perm * 7).round + evo + (mutN * (ti * 2 + 3))) % 8;
-		var where = (BufRd.kr(1, permBuf, (pSel * 16 + (sz - 1)) * 16 + w, 0, 1) + (from * 15).round) % 16;
+		var pwalk = (pon.(3) * parc * 8).floor;                // process PERM
+		var pSel = ((perm * 7).round + evo + pwalk + (mutN * (ti * 2 + 3))) % 8;
+		// FOLLOW: shift FROM by another track's current slot (interlocking transposition)
+		var fsel = pick.(follow, 5);                           // OFF BASS LEAD BELL PERC
+		var fshift = Select.kr(fsel, [0] ++ prev.asArray);
+		var where = (BufRd.kr(1, permBuf, (pSel * 16 + (sz - 1)) * 16 + w, 0, 1) + (from * 15).round + fshift) % 16;
 
 		// SEQ: the sequence step at `where` names a palette slot (or REST / TIE);
 		// PAL: `where` is the palette slot
@@ -164,68 +201,102 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 		var isRest = max(sRest, pRest * (1 - sTie));
 		var isTie = max(sTie, pTie) * (1 - isRest);
 		var isNote = (1 - isRest) * (1 - isTie);
-		var norm = (v - restT) / (tieT - restT);
-		var cnt = Select.kr(sIdx, scales.collect { |sc|
-			var steps = sc[0], period = sc[1], len = steps.size, nn = len * octaves;
-			var dd = (norm * nn).floor.clip(0, nn - 1);
-			if(len == 0) { norm * octaves * 1200 } { (period * (dd / len).floor) + Select.kr(dd % len, steps) }
-		});
-		var midi = root + (cnt / 100) + (12 * ((octave * 4).round - 2));
+		var octs = 12 * ((octave * 4).round - 2);
 		var trig = go * isNote;
-		var rat = TDelay.kr(trig * fill, dv / rate * 0.5);    // fill: ratchet a second hit
-		var trg = trig + rat;
-		// gate: a note opens it for one track step, a TIE keeps it open through its step
-		// (the previous note holds), a REST or an empty step closes it
-		var sounding = go * (1 - isRest);
-		var open = SetResetFF.kr(sounding, tclk * (1 - sounding));
-		var gate = open * (1 - trg);                          // a new note dips one block: retrigger
-		var freq = Latch.kr(midi, trig).midicps;
+
+		// gate per position: ratchets subdivide the step, S..XL set how long the note sounds
+		var gi = pick.(Select.kr(where, gates), gateLabels);
+		var rn = Latch.kr(Select.kr(gi, [4, 3, 2, 1, 1, 1, 1]), trig);
+		var glen = Select.kr(gi, [0.5 / 4, 0.5 / 3, 0.5 / 2, 0.25, 0.5, 1.0, 2.0]) * stepDur;
+		var rph = Sweep.kr(trig, rn / stepDur);
+		var sub = Changed.kr(rph.floor) * (rph >= 1) * (rph < rn) * (rn > 1);
+		var rat = TDelay.kr(trig * fill, stepDur * 0.5);       // fill: ratchet a second hit
+		var trg = (trig + sub + rat).clip(0, 1);
+		// gate: a note opens it for its length, a TIE extends it (the previous note holds),
+		// a REST cuts it
+		var timer = EnvGen.kr(Env([0, 1, 1, 0], [0, 1, 0]), trg + (go * isTie), timeScale: glen);
+		var cut = SetResetFF.kr(go * isRest, trg + (go * isTie));
+		var gate = timer * (1 - cut) * (1 - trg);             // a new note dips one block: retrigger
+
+		// STEP B: the value at this position, routed by BDEST: OFF ACC TONE DECAY SEND PAN
+		var bd = pick.(bdest, 6);
+		var bv = Latch.kr(Select.kr(where, stepB) - 0.5, trig);
+		var isB = { |i| (bd - i).abs < 0.5 };
+		var accent = (1 + (bv * 1.6 * isB.(1))).max(0);
+		var toneB = (tone + (bv * isB.(2))).clip(0, 1);
+		var decayB = (decay + (bv * isB.(3))).clip(0, 1);
+		var sendB = (tsend + (bv * isB.(4))).clip(0, 1);
+		var panB = (pan + (bv * isB.(5))).clip(0, 1);
+
+		// CHORD: 1-3 voices, palette slots SPREAD apart
+		var nv = pick.(chord, 3) + 1;
+		var sp = 1 + (spread * 6).round;
+		var voices = 3.collect { |i|
+			var vv = Select.kr((slot + (i * sp)) % 16, pal);
+			var on = Latch.kr((i < nv) * (vv >= restT) * (vv <= tieT), trig);
+			var mm = root + (decode.(vv) / 100) + octs;
+			[Latch.kr(mm, trig * (vv >= restT) * (vv <= tieT)), on]
+		};
+		var vgain = nv.sqrt.reciprocal;
 		var sig;
 
+		slots[ti] = slot;
 		if(t == \lead) { // screen: frame the lead's palette slot and sequence step
 			SendReply.kr(go * (1 - sRest) * (1 - sTie), '/step', slot);
 			SendReply.kr(go * useSeq, '/seq', where);
 		};
+		// bcknobs: MIDI note out (track, 3 notes, voices, length, velocity)
+		// (perc sends General MIDI drums: kick 36, hat 42, snare 38)
+		SendReply.kr(trg, '/note', [ti] ++ (if(t == \perc) { [Select.kr(slot % 4, [36, 42, 38, 42]), 0, 0] } { voices.collect(_[0]) }) ++ [
+			if(t == \perc) { 1 } { nv }, glen.min(stepDur * 2), (accent * 90).clip(1, 127)]);
 
 		sig = switch(t,
 			\bass, {
-				var f = freq.lag(glide * 0.25);
-				var env = EnvGen.ar(Env.adsr(0.004, decay.linexp(0, 1, 0.08, 1.5), hold, rel, 1, -4), gate);
-				var osc = XFade2.ar(Saw.ar(f), Pulse.ar(f, 0.5), -0.4) + (SinOsc.ar(f / 2) * 0.6);
-				RLPF.ar(osc, (tone.linexp(0, 1, 60, 4000) * (1 + (env * 4))).clip(30, 16000), 0.35) * env * 0.5
+				var env = EnvGen.ar(Env.adsr(0.004, decayB.linexp(0, 1, 0.08, 1.5), hold, rel, 1, -4), gate);
+				voices.collect { |vo|
+					var f = vo[0].midicps.lag(glide * 0.25);
+					var osc = XFade2.ar(Saw.ar(f), Pulse.ar(f, 0.5), -0.4) + (SinOsc.ar(f / 2) * 0.6);
+					RLPF.ar(osc, (toneB.linexp(0, 1, 60, 4000) * (1 + (env * 4))).clip(30, 16000), 0.35) * vo[1]
+				}.sum * env * 0.5 * vgain
 			},
 			\lead, {
-				// the original voice: two saws, perc envelope, resonant low-pass
-				var f = freq.lag(glide * 0.3);
-				var env = EnvGen.kr(Env.adsr(0.005, decay.linexp(0, 1, 0.05, 2.0), hold, rel, 1, -4), gate);
-				var src = (Saw.ar(f * [1, 1 + detune.linlin(0, 1, 0, 0.02)]).sum + (SinOsc.ar(f / 2) * sub * 1.5)) * env;
-				var cutoff = (filter.linexp(0, 1, 80, 12000).lag(0.05) * (1 + (tone * 8 * env))).clip(30, 18000);
-				RLPF.ar(src, cutoff, resonance.linlin(0, 1, 1.0, 0.05).lag(0.05))
+				// the original voice: two saws, envelope, resonant low-pass
+				var env = EnvGen.kr(Env.adsr(0.005, decayB.linexp(0, 1, 0.05, 2.0), hold, rel, 1, -4), gate);
+				var cutoff = (filter.linexp(0, 1, 80, 12000).lag(0.05) * (1 + (toneB * 8 * env))).clip(30, 18000);
+				voices.collect { |vo|
+					var f = vo[0].midicps.lag(glide * 0.3);
+					var src = (Saw.ar(f * [1, 1 + detune.linlin(0, 1, 0, 0.02)]).sum + (SinOsc.ar(f / 2) * sub * 1.5)) * env;
+					RLPF.ar(src, cutoff, resonance.linlin(0, 1, 1.0, 0.05).lag(0.05)) * vo[1]
+				}.sum * vgain
 			},
 			\bell, {
-				var env = EnvGen.ar(Env.adsr(0.002, decay.linexp(0, 1, 0.2, 4.0), hold, rel, 1, -5), gate);
+				var env = EnvGen.ar(Env.adsr(0.002, decayB.linexp(0, 1, 0.2, 4.0), hold, rel, 1, -5), gate);
 				var ratio = Select.kr(pick.(fm, 5), [1, 2, 3.5, 1.41, 2.76]);
-				var modu = SinOsc.ar(freq * ratio) * freq * tone.linexp(0, 1, 0.3, 6) * env;
-				SinOsc.ar(freq + modu) * env * 0.5
+				voices.collect { |vo|
+					var f = vo[0].midicps;
+					var modu = SinOsc.ar(f * ratio) * f * toneB.linexp(0, 1, 0.3, 6) * env;
+					SinOsc.ar(f + modu) * vo[1]
+				}.sum * env * 0.5 * vgain
 			},
 			\perc, {
 				// the slot picks the drum: kick hat snare hat; rests in the palette still silence it
 				var drum = Select.kr(slot % 4, [0, 2, 1, 2]);
 				var kt = trg * (drum < 1), st = trg * (drum >= 1) * (drum < 2), ht = trg * (drum >= 2);
-				var tf = tone.linexp(0, 1, 0.6, 1.6) * (2 ** ((octave * 4).round - 2) * 0.5).max(0.25);
+				var tf = toneB.linexp(0, 1, 0.6, 1.6) * (2 ** ((octave * 4).round - 2) * 0.5).max(0.25);
 				var kick = SinOsc.ar(42 * tf + (EnvGen.ar(Env.perc(0.001, 0.07), kt) * 150))
-					* EnvGen.ar(Env.perc(0.002, decay.linexp(0, 1, 0.1, 0.8)), kt);
+					* EnvGen.ar(Env.perc(0.002, decayB.linexp(0, 1, 0.1, 0.8)), kt);
 				var snare = ((BPF.ar(WhiteNoise.ar, 1800 * tf, 0.8) * (0.5 + hold)) + (SinOsc.ar(180 * tf) * (1 - (hold * 0.6))))
-					* EnvGen.ar(Env.perc(0.001, decay.linexp(0, 1, 0.05, 0.4)), st) * 0.6;
+					* EnvGen.ar(Env.perc(0.001, decayB.linexp(0, 1, 0.05, 0.4)), st) * 0.6;
 				var hat = HPF.ar(WhiteNoise.ar, (7000 * tf).clip(2000, 15000))
 					* EnvGen.ar(Env.perc(0.001, rel * 0.25), ht) * 0.3;
 				kick + snare + hat
 			}
 		);
-		sig = Pan2.ar(sig * level, (pan * 2 - 1) * width);
+		sig = Pan2.ar(sig * level * Latch.kr(accent, trig), (panB * 2 - 1) * width);
 		mix = mix + sig;
-		send = send + (sig * tsend);
+		send = send + (sig * sendB);
 	};
+	LocalOut.kr(slots);
 
 	// the original delay: free time 0.02..1.5 s, ping-pong, freeze holds the loop
 	in = LocalIn.ar(2);

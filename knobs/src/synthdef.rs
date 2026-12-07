@@ -48,9 +48,11 @@ pub struct ButtonMap { pub n: usize, pub name: String, pub mode: Mode, pub defau
 /// How a knob's value is shown. Map syntax after the control name:
 /// `:step` REST / TIE / note (a palette entry), `:scale` or `:tuning` the tuning name,
 /// `:slot` REST / TIE / a palette slot and its note (`3:D#3+16`), `:A/B/C` one of the
-/// names (the knob range split evenly), `:1..16` a whole number in that range.
+/// names (the knob range split evenly), `:1..16` a whole number in that range,
+/// `:exp:0.01:5` an exponential range (lo * (hi/lo)^v), `:bi` -1..+1.
+/// `Dest` (MOD page only): the name of one of the patch's parameters, or OFF.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hint { Value, Step, Scale, Slot, Enum(Vec<String>), Int(i32, i32) }
+pub enum Hint { Value, Step, Scale, Slot, Enum(Vec<String>), Int(i32, i32), Exp(f32, f32), Bi, Dest }
 
 impl Hint {
     pub fn parse(h: &str) -> Hint {
@@ -59,7 +61,13 @@ impl Hint {
             "step" => Hint::Step,
             "scale" | "tuning" => Hint::Scale,
             "slot" => Hint::Slot,
+            "bi" => Hint::Bi,
             _ => {
+                if let Some(r) = h.strip_prefix("exp:") {
+                    if let Some((a, b)) = r.split_once(':') {
+                        if let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>()) { if a > 0.0 && b > a { return Hint::Exp(a, b); } }
+                    }
+                }
                 if let Some((a, b)) = h.split_once("..") {
                     if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) { return Hint::Int(a, b); }
                 }
@@ -69,6 +77,8 @@ impl Hint {
             }
         }
     }
+    /// Exponential range value.
+    pub fn exp(v: f32, lo: f32, hi: f32) -> f32 { lo * (hi / lo).powf(v.clamp(0.0, 1.0)) }
     /// Index into `n` choices, the knob range split evenly.
     pub fn choice(v: f32, n: usize) -> usize { ((v * n as f32).floor().max(0.0) as usize).min(n.saturating_sub(1)) }
 }
@@ -238,6 +248,9 @@ mod tests {
         assert_eq!(Hint::parse("1..16"), Hint::Int(1, 16));
         assert_eq!(Hint::parse("-2..2"), Hint::Int(-2, 2));
         assert_eq!(Hint::parse("slot"), Hint::Slot);
+        assert_eq!(Hint::parse("exp:0.01:5"), Hint::Exp(0.01, 5.0));
+        assert_eq!(Hint::parse("bi"), Hint::Bi);
+        assert!((Hint::exp(0.5, 1.0, 100.0) - 10.0).abs() < 1e-3);
         assert_eq!(Hint::choice(0.0, 4), 0); assert_eq!(Hint::choice(0.33, 4), 1); assert_eq!(Hint::choice(1.0, 4), 3);
         let def = Def { name: "x".into(), controls: vec![("a".into(), 0.0), ("b".into(), 0.0), ("c".into(), 0.0)] };
         let l = layout(&def, Some("@page MAIN\na b\n@page SEQ\nc:slot\n@page\na"));
@@ -258,14 +271,17 @@ mod tests {
         let buttons = ["play", "freeze", "t_mutate", "fill"].map(String::from);
         let def = Def { name: "bc_perf".into(), controls: names.iter().chain(&buttons).map(|n| (n.clone(), 0.5)).collect() };
         let l = layout(&def, Some(&map));
-        assert_eq!(l.knobs.len(), 128);
+        assert_eq!(l.knobs.len(), 11 * 16 + 4);
         assert!(l.knobs.iter().all(|k| k.is_some()));
         let t: Vec<&str> = l.titles.iter().map(|t| t.as_deref().unwrap_or("")).collect();
-        assert_eq!(t, ["MAIN", "PALETTE", "SEQUENCE", "RHYTHM", "INDEX", "MOTION", "SOUND", "MIX"]);
+        assert_eq!(t, ["MAIN", "PALETTE", "SEQUENCE", "STEP-B", "GATE", "RHYTHM", "INDEX", "MOTION", "VOICE", "SOUND", "MIX", "PROCESS"]);
         let hint = |n: &str| l.knobs.iter().flatten().find(|k| k.name == n).unwrap().hint.clone();
         assert_eq!(hint("lead_shape"), Hint::Enum(["FWD", "PING", "ACC", "RAND"].map(String::from).to_vec()));
         assert_eq!(hint("bass_div"), Hint::Enum(["1", "2", "3", "4", "6", "8"].map(String::from).to_vec()));
         assert_eq!(hint("lead_octave"), Hint::Int(-2, 2));
+        assert_eq!(hint("g1"), Hint::Enum(["R4", "R3", "R2", "S", "M", "L", "XL"].map(String::from).to_vec()));
+        assert_eq!(hint("bass_follow"), Hint::Enum(["OFF", "BASS", "LEAD", "BELL", "PERC"].map(String::from).to_vec()));
+        assert_eq!(hint("proc"), Hint::Enum(["OFF", "GROW", "DENSE", "PERM", "ALL"].map(String::from).to_vec()));
         assert_eq!(hint("s1"), Hint::Slot); assert_eq!(hint("p1"), Hint::Step); assert_eq!(hint("tuning"), Hint::Scale);
         assert_eq!(l.music.scales.len(), 7);
         assert_eq!(l.buttons.len(), 4);

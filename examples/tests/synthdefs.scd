@@ -37,6 +37,12 @@ SynthDef(\bc_fbdelay, { |out = 0, freq = 220, amp = 0.1, time = 0.3, fb = 0.6|
 
 // bc_perf moved to patches/bc_perf.scd (with its knob map).
 
+// Recorder used by bcknobs (Y button): writes the main output (bus 0-1) into a buffer
+// that /b_write opened as a file (leaveOpen). Started at the tail of the root group.
+SynthDef(\bc_rec, { |buf = 900|
+	DiskOut.ar(buf, In.ar(0, 2));
+}).writeDefFile(dir);
+
 
 ("wrote SynthDefs to " ++ dir).postln;
 0.exit;

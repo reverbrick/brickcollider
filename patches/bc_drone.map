@@ -1,0 +1,71 @@
+# bc_drone layout: seven pages (L1/R1 switch pages; @page names them).
+# Eight drone voices; PITCH, MIX and TONE have one column per voice (V1..V8):
+# rows 1-2 = voices 1-8 of the first control, rows 3-4 = voices 1-8 of the second.
+# Hints: :step a pitch of the tuning (REST mutes the voice, TIE holds its pitch),
+# :tuning the tuning name, :A/B/C a choice, :0..7 a whole number.
+# The @ lines define the step decoding. bc_drone.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE and before a SHIFT jump, which moves voices off their knobs).
+@root 36
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A step knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# BODY = resonator level, SPACE = delay send/return, SHIFT_MODE / JUMP: what button 3 does
+amp tuning:tuning transpose:-12..12 width
+cutoff resonance drive sub
+noise body space reverb
+fade glide shift_mode:STEP/MOVE/BOTH jump:0..7
+
+@page PITCH
+# each voice's pitch as a step of the tuning; BEAT = detune of its second oscillator
+v1_pitch:step v2_pitch:step v3_pitch:step v4_pitch:step
+v5_pitch:step v6_pitch:step v7_pitch:step v8_pitch:step
+v1_beat v2_beat v3_beat v4_beat
+v5_beat v6_beat v7_beat v8_beat
+
+@page MIX
+v1_level v2_level v3_level v4_level
+v5_level v6_level v7_level v8_level
+v1_pan v2_pan v3_pan v4_pan
+v5_pan v6_pan v7_pan v8_pan
+
+@page TONE
+# WAVE: sine-ish triangle to bright saw; RATE: speed of the voice's breathing
+v1_wave v2_wave v3_wave v4_wave
+v5_wave v6_wave v7_wave v8_wave
+v1_rate v2_rate v3_rate v4_rate
+v5_rate v6_rate v7_rate v8_rate
+
+@page MOTION
+# BREATH = amplitude motion depth, GLOW = brightness motion, DRIFT = pitch wander,
+# SPEED scales every motion rate, AUTO = shift by itself every 5 min .. 15 s,
+# SCATTER = how far a MOVE shift throws the voice levels
+breath glow drift drift_rate
+filt_mod filt_rate pan_mod pan_rate
+speed auto:OFF/5M/2M/1M/30S/15S scatter swell_amt
+swell_time
+
+@page BODY
+# a four-mode resonator tuned to a step; FEED = voices (left) to noise (right) input
+body_pitch:step body_shape:HARM/ODD/BELL/FIFTH body_decay body_bright
+body_feed body_width - -
+noise_color noise_q noise_mod noise_rate
+
+@page SPACE
+# ping-pong delay with a pitch-shifted (shimmer) feedback path, then reverb
+delay_time delay_fb delay_tone delay_mod
+shimmer shim_int:OCT/5TH/4TH/2OCT rev_size rev_damp
+low_cut
+
+b1=play b2=freeze b3=t_shift:trig b4=swell:hold

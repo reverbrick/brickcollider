@@ -1,43 +1,61 @@
 //! bcknobs: 16 absolute 14-bit MIDI knobs -> OSC /n_set on one scsynth synth,
-//! with an optional 4x4 parameter grid on the Brick's screen (--display).
-//! The controller's 4 buttons drive patch controls set in `<def>.map`
-//! (`b1=play b2=freeze b3=t_mutate:trig b4=fill:hold`; default b1=play,
-//! b2=freeze). Brick buttons: A/B = controller buttons 1/2, L1/R1 = page,
-//! SELECT+START = quit. std only.
+//! with an optional 4x4 parameter grid on the Brick's screen (--display). std only.
 //!
-//! The knob layout comes from the SynthDef itself (control names + defaults),
-//! or from `<def>.map` next to it. 16 knobs per page. Pickup (soft takeover):
-//! after start or a page change a knob only takes over once it crosses the
-//! parameter's current value, so nothing jumps.
+//! The knob layout comes from the SynthDef itself (control names + defaults), or from
+//! `<def>.map` next to it (`@page NAME`, label hints, buttons `b1=play b2=freeze
+//! b3=t_mutate:trig b4=fill:hold`). 16 knobs per page. Pickup (soft takeover): after
+//! start or a page change a knob only takes over once it crosses the parameter's
+//! current value, so nothing jumps.
 //!
-//! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch.
-//! When that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the
-//! def into scsynth and swaps the running synth in one bundle (new node after the
-//! old one, old one freed), carrying over values of controls with the same name.
-//! scripts/push-synth.sh does the Mac side. No audio or UI restart.
+//! Every patch gets two pages of bcknobs' own after its pages:
+//!   MOD  4 modulators (SHAPE, RATE, DEPTH, DEST): slow sources added to any of the
+//!        patch's parameters by name.
+//!   SYS  clock in (INT / EXT MIDI clock), clock out, notes out, morph time. Kept in
+//!        programs/system.txt.
 //!
-//! Programs: SELECT opens the PROGRAMS page, 16 stored snapshots (patch + values)
-//! in <bundle>/programs/NN.prog. Move a knob to pick a cell, A loads it, START stores
-//! the current sound there (press START twice), L1/R1 load the previous/next stored
-//! program, B or SELECT goes back. A program of another patch switches the patch.
+//! Brick buttons: A/B = controller buttons 1/2, L1/R1 = page, X held = FINE (knobs at
+//! 1/10), Y = record to <bundle>/recordings/rec-NNN.wav, SELECT = PROGRAMS,
+//! SELECT+START = quit.
 //!
-//! Usage: bcknobs [--def bc_perf] [--spawn] [--display] [--node 3000]
-//!                [--port 57110] [--dev /dev/snd/midiC1D0] [--synthdefs DIR]
+//! PROGRAMS: 16 snapshots (patch + values) in <bundle>/programs/NN.prog. Moving knob n
+//! morphs from the current sound towards program n (turn it further for more), A loads
+//! it, START twice stores the current sound there, L1/R1 glide to the previous/next
+//! stored program over the SYS morph time, B or SELECT goes back. A program of
+//! another patch switches the patch.
+//!
+//! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
+//! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
+//! scsynth and swaps the running synth in one bundle (new node after the old one, old
+//! one freed), carrying over values by name. No audio or UI restart.
+//!
+//! MIDI: the controller (ALSA card `--controller`, default picope) is read for knobs
+//! and buttons. Every other MIDI device gets clock out (from the synth's /clk replies)
+//! and notes out (/note: track 1-4 on channels 1-3 and 10, with pitch bend for
+//! microtonal pitches, bend range +-2), and may send clock in (EXT: every 6th clock
+//! sends t_clk to the synth; start/stop drive play).
+//!
+//! Usage: bcknobs [--def bc_perf] [--spawn] [--display] [--node 3000] [--port 57110]
+//!                [--dev /dev/snd/midiC1D0] [--controller picope] [--synthdefs DIR]
+//!                [--programs DIR]
 mod fb;
 mod font;
 mod input;
 mod midi;
+mod midiio;
+mod mods;
 mod osc;
 mod programs;
 mod synthdef;
 
 use osc::Arg;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::net::UdpSocket;
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+use synthdef::{Hint, Mode};
 
 /// Physical knob (1..16, rows of 4 from the top left) -> CC number (MSB). On the
 /// OpenDeck pico_pe the CC counts down: knob 1 = CC 15 ... knob 16 = CC 0.
@@ -45,26 +63,65 @@ const KNOB_CC: [u8; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
 
 const DEADBAND: u16 = 6; // of 16383
 const PICKUP_TOL: f32 = 0.02;
+const FINE: f32 = 0.1;
 const SEND_INTERVAL: Duration = Duration::from_millis(10); // <=100 msgs/s per knob
 const DRAW_INTERVAL: Duration = Duration::from_millis(33); // <=30 fps
 const WATCH_INTERVAL: Duration = Duration::from_millis(300);
 const PATCH_FILE: &str = "/tmp/brickcollider/patch";
+const MODS: usize = 4;
+const REC_NODE: i32 = 2900;
+const REC_BUF: i32 = 900;
 
-fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> { std::fs::metadata(p).ok()?.modified().ok() }
+fn mtime(p: &Path) -> Option<std::time::SystemTime> { std::fs::metadata(p).ok()?.modified().ok() }
 
 /// What a reload depends on: patch name and the mtimes of its def and map.
-fn watch_key(dir: &std::path::Path, fallback: &str) -> (String, Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
+fn watch_key(dir: &Path, fallback: &str) -> (String, Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
     let name = std::fs::read_to_string(PATCH_FILE).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| fallback.to_string());
     let (d, m) = (mtime(&dir.join(format!("{name}.scsyndef"))), mtime(&dir.join(format!("{name}.map"))));
     (name, d, m)
 }
 
-/// New params from a layout, taking the value of any control named in `carry`.
+struct Param {
+    name: String,
+    value: f32,     // the knob's value (before modulation)
+    hint: Hint,
+    local: bool,    // bcknobs' own (MOD / SYS pages): never sent to the synth
+    dirty: bool,
+    last_sent: Instant,
+    sent: f32,      // last value sent (with modulation)
+}
+
+fn find<'a>(v: &'a [(String, f32)], name: &str) -> Option<f32> { v.iter().find(|(n, _)| n == name).map(|(_, x)| *x) }
+
+/// Patch params from a layout, padded to whole pages, then the MOD and SYS pages.
+/// Values come from `carry` by name, else defaults.
 fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)], now: Instant) -> Vec<Option<Param>> {
-    layout.into_iter().map(|p| p.map(|k| {
-        let value = carry.iter().find(|(n, _)| *n == k.name).map_or(k.default, |(_, v)| *v);
-        Param { name: k.name, value, hint: k.hint, dirty: false, last_sent: now }
-    })).collect()
+    let mk = |name: String, default: f32, hint: Hint, local: bool| {
+        let value = find(carry, &name).unwrap_or(default);
+        Some(Param { name, value, hint, local, dirty: false, last_sent: now, sent: value })
+    };
+    let mut v: Vec<Option<Param>> = layout.into_iter().map(|k| k.and_then(|k| mk(k.name, k.default, k.hint, false))).collect();
+    while v.len() % 16 != 0 { v.push(None); }
+    let onoff = || Hint::Enum(vec!["OFF".into(), "ON".into()]);
+    for i in 1..=MODS {
+        v.push(mk(format!("mod{i}_shape"), 0.0, Hint::Enum(mods::SHAPES.iter().map(|s| s.to_string()).collect()), true));
+        v.push(mk(format!("mod{i}_rate"), 0.3, Hint::Exp(0.01, 5.0), true));
+        v.push(mk(format!("mod{i}_depth"), 0.5, Hint::Bi, true));
+        v.push(mk(format!("mod{i}_dest"), 0.0, Hint::Dest, true));
+    }
+    v.push(mk("sys_clock".into(), 0.0, Hint::Enum(vec!["INT".into(), "EXT".into()]), true));
+    v.push(mk("sys_clkout".into(), 0.0, onoff(), true));
+    v.push(mk("sys_notes".into(), 0.0, onoff(), true));
+    v.push(mk("sys_morph".into(), 0.4, Hint::Exp(0.5, 120.0), true));
+    v.extend((0..12).map(|_| None));
+    v
+}
+
+fn page_titles(patch: &[Option<String>], patch_pages: usize) -> Vec<Option<String>> {
+    let mut t: Vec<Option<String>> = patch.to_vec();
+    t.resize(patch_pages, None);
+    t.push(Some("MOD".into())); t.push(Some("SYS".into()));
+    t
 }
 
 /// Which marker a synth reply moves: `/step` frames the n-th `:step` knob (palette
@@ -72,12 +129,22 @@ fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)],
 #[derive(Clone, Copy, PartialEq)]
 enum Mark { Step, Seq }
 
-enum Ev { Bytes(Vec<u8>), Midi(Option<String>), Pad(u16, i32), Mark(Mark, usize) }
+enum Ev {
+    Bytes(Vec<u8>),       // from the controller
+    Realtime(u8),         // clock / start / stop from any MIDI device
+    Midi(Option<String>), // controller (dis)connected
+    Pad(u16, i32),
+    Mark(Mark, usize),
+    Clk(bool),            // the synth's 16th-note clock (playing?)
+    Note(Vec<f32>),       // track, 3 notes, voices, length, velocity
+}
 
 /// The PROGRAMS page: selected cell, START pressed once (store armed), stored defs.
 struct ProgView { sel: usize, armed: bool, list: Vec<Option<String>> }
 
-struct Param { name: String, value: f32, hint: synthdef::Hint, dirty: bool, last_sent: Instant }
+/// A morph from the sound as it was (`from`) towards a stored program: by a knob on the
+/// PROGRAMS page (`start` = where that knob was), or a timed glide.
+struct Morph { target: usize, from: Vec<(String, f32)>, to: programs::Program, amount: f32, start: Option<f32>, glide: Option<(Instant, f32)> }
 
 #[derive(Clone, Copy, Default)]
 struct Knob { raw: Option<u16>, picked: bool }
@@ -87,6 +154,7 @@ struct Btn { map: synthdef::ButtonMap, on: bool }
 struct State {
     def: String,
     params: Vec<Option<Param>>, // page-major, 16 per page
+    offs: Vec<f32>,             // modulation per param
     knobs: [Knob; 16],
     buttons: Vec<Btn>,
     page: usize,
@@ -98,6 +166,9 @@ struct State {
     seq: Option<usize>,  // sequence step from /seq replies
     view: Option<ProgView>,
     program: Option<usize>, // last loaded or stored program
+    morph: Option<Morph>,
+    fine: bool,
+    rec: Option<(Instant, String)>,
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -105,27 +176,37 @@ struct State {
 fn build_buttons(maps: Vec<synthdef::ButtonMap>, old: &[Btn], spawn: bool) -> Vec<Btn> {
     maps.into_iter().map(|m| {
         let on = match m.mode {
-            synthdef::Mode::Toggle => old.iter().find(|b| b.map.name == m.name).map_or(m.default > 0.5 || (spawn && m.name == "play"), |b| b.on),
+            Mode::Toggle => old.iter().find(|b| b.map.name == m.name).map_or(m.default > 0.5 || (spawn && m.name == "play"), |b| b.on),
             _ => false,
         };
         Btn { map: m, on }
     }).collect()
 }
 
+fn fmt_sig(x: f32) -> String { if x < 1.0 { format!("{x:.3}") } else if x < 10.0 { format!("{x:.2}") } else { format!("{x:.0}") } }
+
 impl State {
     /// Grid slot of the i-th knob with this hint (`:step` = palette, `:slot` = sequence).
-    fn nth_slot(&self, hint: &synthdef::Hint, i: usize) -> Option<usize> {
+    fn nth_slot(&self, hint: &Hint, i: usize) -> Option<usize> {
         self.params.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.hint == *hint)).nth(i).map(|(slot, _)| slot)
     }
     fn mark_slot(&self, m: Mark, i: usize) -> Option<usize> {
-        self.nth_slot(&if m == Mark::Step { synthdef::Hint::Step } else { synthdef::Hint::Slot }, i)
+        self.nth_slot(&if m == Mark::Step { Hint::Step } else { Hint::Slot }, i)
+    }
+    fn get(&self, name: &str) -> f32 { self.params.iter().flatten().find(|p| p.name == name).map_or(0.0, |p| p.value) }
+    fn choice(&self, name: &str, n: usize) -> usize { Hint::choice(self.get(name), n) }
+    fn patch_slots(&self) -> Vec<usize> { self.params.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| !p.local)).map(|(i, _)| i).collect() }
+    /// A MOD page DEST value -> the param slot it names (None = OFF).
+    fn dest(&self, v: f32) -> Option<usize> {
+        let slots = self.patch_slots();
+        let i = Hint::choice(v, slots.len() + 1);
+        if i == 0 { None } else { slots.get(i - 1).copied() }
     }
     fn step_label(&self, v: f32) -> String {
-        let scale = self.params.iter().flatten().find(|p| p.hint == synthdef::Hint::Scale).map_or(0.0, |p| p.value);
+        let scale = self.params.iter().flatten().find(|p| p.hint == Hint::Scale).map_or(0.0, |p| p.value);
         self.music.step_label(v, scale)
     }
     fn label(&self, p: &Param) -> String {
-        use synthdef::Hint;
         match &p.hint {
             Hint::Value => format!("{:.3}", p.value),
             Hint::Scale => self.music.scale_name(p.value).to_string(),
@@ -143,55 +224,90 @@ impl State {
             }
             Hint::Enum(names) => names.get(Hint::choice(p.value, names.len())).cloned().unwrap_or_default(),
             Hint::Int(lo, hi) => format!("{}", lo + (p.value.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32),
+            Hint::Exp(lo, hi) => fmt_sig(Hint::exp(p.value, *lo, *hi)),
+            Hint::Bi => format!("{:+.2}", p.value * 2.0 - 1.0),
+            Hint::Dest => self.dest(p.value).and_then(|i| self.params[i].as_ref()).map_or("OFF".into(), |q| q.name.to_uppercase()),
         }
     }
-    /// The current sound as a program: knob values and toggle/hold buttons except play.
+    /// The current sound as a program: knob values (MOD page included, SYS not) and
+    /// toggle buttons except play.
     fn snapshot(&self) -> programs::Program {
-        let mut values: Vec<(String, f32)> = self.params.iter().flatten().map(|p| (p.name.clone(), p.value)).collect();
-        for b in self.buttons.iter().filter(|b| b.map.mode == synthdef::Mode::Toggle && b.map.name != "play") {
+        let mut values: Vec<(String, f32)> = self.params.iter().flatten().filter(|p| !p.name.starts_with("sys_")).map(|p| (p.name.clone(), p.value)).collect();
+        for b in self.buttons.iter().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
             values.push((b.map.name.clone(), b.on as i32 as f32));
         }
         programs::Program { def: self.def.clone(), values }
     }
-    fn carry(&self) -> Vec<(String, f32)> { self.params.iter().flatten().map(|p| (p.name.clone(), p.value)).collect() }
+    /// Every value by name, buttons included: what a reload or morph starts from.
+    fn carry(&self) -> Vec<(String, f32)> {
+        let mut v: Vec<(String, f32)> = self.params.iter().flatten().map(|p| (p.name.clone(), p.value)).collect();
+        for b in self.buttons.iter().filter(|b| b.map.mode == Mode::Toggle) { v.push((b.map.name.clone(), b.on as i32 as f32)); }
+        v
+    }
     fn slot(&self, k: usize) -> usize { self.page * 16 + k }
     fn param(&self, k: usize) -> Option<&Param> { self.params.get(self.slot(k)).and_then(|p| p.as_ref()) }
+    fn unpick(&mut self) { for kn in self.knobs.iter_mut() { kn.picked = false; } }
+    fn play_on(&self) -> bool { self.buttons.iter().any(|b| b.map.name == "play" && b.on) }
 }
 
 fn button_names(s: &State) -> String {
     s.buttons.iter().map(|b| format!("b{}={}:{:?}", b.map.n, b.map.name, b.map.mode).to_lowercase()).collect::<Vec<_>>().join(" ")
 }
 
-/// /s_new args setting every knob and toggle/hold control to its current value.
+/// /s_new args setting every patch control and toggle/hold button to its current value,
+/// plus `ext` (SYS clock in) for patches that follow an external clock.
 fn synth_args<'a>(s: &'a State, def: &'a str, node: i32, action: i32, target: i32) -> Vec<Arg<'a>> {
     let mut a = vec![Arg::S(def), Arg::I(node), Arg::I(action), Arg::I(target)];
-    for p in s.params.iter().flatten() { a.push(Arg::S(&p.name)); a.push(Arg::F(p.value)); }
-    for b in s.buttons.iter().filter(|b| b.map.mode != synthdef::Mode::Trig) { a.push(Arg::S(&b.map.name)); a.push(Arg::F(b.on as i32 as f32)); }
+    for p in s.params.iter().flatten().filter(|p| !p.local) { a.push(Arg::S(&p.name)); a.push(Arg::F(p.sent)); }
+    for b in s.buttons.iter().filter(|b| b.map.mode != Mode::Trig) { a.push(Arg::S(&b.map.name)); a.push(Arg::F(b.on as i32 as f32)); }
+    a.push(Arg::S("ext")); a.push(Arg::F(s.choice("sys_clock", 2) as f32));
     a
 }
 
-fn find_midi_dev() -> Option<String> {
-    let mut devs: Vec<String> = std::fs::read_dir("/dev/snd").ok()?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with("midiC") && n.ends_with("D0"))
-        .map(|n| format!("/dev/snd/{n}")).collect();
-    devs.sort();
-    devs.into_iter().next()
-}
+// ---- MIDI input --------------------------------------------------------------
 
-/// Reader thread: (re)opens the MIDI device whenever it appears; survives unplugging.
-fn midi_thread(fixed: Option<String>, tx: mpsc::Sender<Ev>) {
-    loop {
-        let Some(dev) = fixed.clone().or_else(find_midi_dev) else { std::thread::sleep(Duration::from_secs(1)); continue };
-        let Ok(mut f) = File::open(&dev) else { std::thread::sleep(Duration::from_secs(1)); continue };
-        if tx.send(Ev::Midi(Some(dev))).is_err() { return; }
+/// Reader thread for one device: the controller's bytes go to the knob parser; realtime
+/// bytes (clock, start, stop) from any device are forwarded. Ends when unplugged.
+fn midi_reader(dev: String, ctrl: bool, active: Arc<Mutex<HashSet<String>>>, tx: mpsc::Sender<Ev>) {
+    if let Ok(mut f) = File::open(&dev) {
+        if ctrl && tx.send(Ev::Midi(Some(dev.clone()))).is_err() { return; }
+        if !ctrl { println!("MIDI in {dev}"); }
         let mut buf = [0u8; 256];
         loop {
             let n = match f.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => n };
-            if tx.send(Ev::Bytes(buf[..n].to_vec())).is_err() { return; }
+            for &b in &buf[..n] { if b >= 0xF8 && tx.send(Ev::Realtime(b)).is_err() { return; } }
+            if ctrl && tx.send(Ev::Bytes(buf[..n].to_vec())).is_err() { return; }
         }
-        if tx.send(Ev::Midi(None)).is_err() { return; }
+        if ctrl && tx.send(Ev::Midi(None)).is_err() { return; }
+    }
+    active.lock().unwrap().remove(&dev);
+}
+
+/// Every second: start readers for new MIDI devices and open outputs for new non-controller ones.
+fn midi_scanner(fixed: Option<String>, want: String, outs: Arc<Mutex<midiio::Outs>>, tx: mpsc::Sender<Ev>) {
+    let active: Arc<Mutex<HashSet<String>>> = Arc::default();
+    loop {
+        let devs = midiio::devices();
+        let ctrl = midiio::controller(&devs, fixed.as_deref(), &want);
+        let mut paths: Vec<String> = devs.iter().map(|(p, _)| p.clone()).collect();
+        if let Some(f) = &fixed { if !paths.contains(f) { paths.push(f.clone()); } }
+        for p in paths {
+            if active.lock().unwrap().insert(p.clone()) {
+                let (tx, active, is_ctrl) = (tx.clone(), active.clone(), Some(&p) == ctrl.as_ref());
+                std::thread::spawn(move || midi_reader(p, is_ctrl, active, tx));
+            }
+        }
+        outs.lock().unwrap().refresh(&devs, ctrl.as_deref());
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// MIDI clock out: on each synth 16th, 6 clocks spread over the measured 16th.
+fn clock_thread(rx: mpsc::Receiver<Duration>, outs: Arc<Mutex<midiio::Outs>>) {
+    for iv in rx {
+        outs.lock().unwrap().send(&[midiio::CLOCK]);
+        let gap = iv.mul_f32(0.98 / 6.0);
+        for _ in 0..5 { std::thread::sleep(gap); outs.lock().unwrap().send(&[midiio::CLOCK]); }
     }
 }
 
@@ -208,28 +324,44 @@ const BAR_WAIT: u32 = 0xFF7A4A1E;
 const GREEN: u32 = 0xFF3CD070;
 const CYAN: u32 = 0xFF40C8F0;
 const RED: u32 = 0xFFF05050;
+const YELLOW: u32 = 0xFFF0D040;
 const HEADER_H: usize = 48;
 const PLAYING: u32 = 0xFF3CD070;
 
-fn draw_header(fb: &mut fb::Fb, s: &State) {
+/// Right side of the header: REC time, FINE, EXT clock; then MIDI state.
+fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
+    match &s.midi { Some(_) => fb.text(1024 - 16 - 4 * 18, 14, 3, GREEN, "MIDI"), None => fb.text(1024 - 16 - 7 * 18, 14, 3, RED, "NO MIDI") };
+    let x = if s.midi.is_some() { 1024 - 16 - 4 * 18 - 8 } else { 1024 - 16 - 7 * 18 - 8 };
+    let (txt, col) = if let Some((t, _)) = &s.rec {
+        let e = now.duration_since(*t).as_secs();
+        (format!("REC {}:{:02}", e / 60, e % 60), RED)
+    } else if s.fine { ("FINE".to_string(), YELLOW) } else if s.choice("sys_clock", 2) == 1 { ("EXT".to_string(), CYAN) } else { (String::new(), DIM) };
+    let w = txt.chars().count() * 12;
+    if w > 0 { fb.text(x - w, 18, 2, col, &txt); }
+}
+
+fn draw_header(fb: &mut fb::Fb, s: &State, now: Instant) {
     fb.rect(0, 0, fb.w, HEADER_H, BG);
     if let Some(v) = &s.view {
         fb.text(16, 14, 3, GREEN, "PROGRAMS");
-        if v.armed { fb.text(210, 18, 2, RED, &format!("START AGAIN: STORE {} TO {:02}   B: CANCEL", s.def.to_uppercase(), v.sel + 1)); }
-        else { fb.text(210, 18, 2, NAME, "KNOB PICK  A LOAD  START STORE  L1/R1 PREV/NEXT  B BACK"); }
+        let (txt, col) = if v.armed { (format!("START AGAIN: STORE {} TO {:02}   B: CANCEL", s.def.to_uppercase(), v.sel + 1), RED) }
+            else if let Some(m) = &s.morph { (format!("{} TO {:02}  {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.target + 1, m.amount * 100.0), CYAN) }
+            else { ("KNOB MORPH  A LOAD  START STORE  L1/R1 GLIDE  B BACK".to_string(), NAME) };
+        fb.text(180, 18, 2, col, &txt);
+        draw_status(fb, s, now);
         return;
     }
     // page name from the map's @page, else the patch name
     let title = s.titles.get(s.page).cloned().flatten().unwrap_or_else(|| s.def.clone()).to_uppercase();
-    let name: String = title.chars().take(if s.pages > 1 { 7 } else { 9 }).collect();
+    let name: String = title.chars().take(8).collect();
     let w = fb.text(16, 14, 3, NAME, &name);
     if s.pages > 1 { fb.text(16 + w + 6, 18, 2, DIM, &format!("{}/{}", s.page + 1, s.pages)); }
     for b in &s.buttons {
-        let label: String = b.map.name.trim_start_matches("t_").chars().take(7).collect();
+        let label: String = b.map.name.trim_start_matches("t_").chars().take(6).collect();
         let col = if !b.on { DIM } else if b.map.name == "play" { GREEN } else { CYAN };
-        fb.text(210 + (b.map.n - 1) * 168, 14, 3, col, &format!("{} {label}", b.map.n));
+        fb.text(232 + (b.map.n - 1) * 150, 14, 3, col, &format!("{} {label}", b.map.n));
     }
-    match &s.midi { Some(_) => fb.text(1024 - 16 - 4 * 18, 14, 3, GREEN, "MIDI"), None => fb.text(1024 - 16 - 7 * 18, 14, 3, RED, "NO MIDI") };
+    draw_status(fb, s, now);
 }
 
 fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
@@ -243,20 +375,25 @@ fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
         return;
     };
     let kn = s.knobs[k];
-    let slot = Some(s.slot(k));
-    let playing = s.step.and_then(|i| s.mark_slot(Mark::Step, i)) == slot || s.seq.and_then(|i| s.mark_slot(Mark::Seq, i)) == slot;
+    let slot = s.slot(k);
+    let playing = s.step.and_then(|i| s.mark_slot(Mark::Step, i)) == Some(slot) || s.seq.and_then(|i| s.mark_slot(Mark::Seq, i)) == Some(slot);
     if playing { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, PLAYING); } // playing slot / step: green frame
     fb.rect(ix, iy, iw, ih, CELL);
     let name: String = p.name.chars().take((iw - 24) / 18).collect();
-    fb.text(ix + 12, iy + 12, 3, NAME, &name);
+    fb.text(ix + 12, iy + 12, 3, if p.local { CYAN } else { NAME }, &name);
     let label = s.label(p);
-    let scale = match label.chars().count() { 0..=6 => 6, 7 => 5, _ => 4 };
+    let scale = match label.chars().count() { 0..=6 => 6, 7 => 5, 8..=9 => 4, _ => 3 };
     let label: String = label.chars().take((iw - 24) / (6 * scale)).collect();
     fb.text(ix + 12, iy + 52, scale, VALUE, &label);
     let (bx, by, bw, bh) = (ix + 12, iy + ih - 40, iw - 24, 24);
     fb.rect(bx, by, bw, bh, BAR_BG);
-    fb.rect(bx, by, (p.value.clamp(0.0, 1.0) * bw as f32) as usize, bh, if kn.picked { BAR } else { BAR_WAIT });
-    if let (false, Some(raw)) = (kn.picked, kn.raw) {
+    fb.rect(bx, by, (p.value.clamp(0.0, 1.0) * bw as f32) as usize, bh, if kn.picked || s.fine { BAR } else { BAR_WAIT });
+    let off = s.offs.get(slot).copied().unwrap_or(0.0);
+    if off != 0.0 { // where modulation has it now
+        let mx = bx + (((p.value + off).clamp(0.0, 1.0)) * (bw - 4) as f32) as usize;
+        fb.rect(mx, by + 4, 4, bh - 8, CYAN);
+    }
+    if let (false, false, Some(raw)) = (kn.picked, s.fine, kn.raw) {
         // where the knob physically is, until it picks the value up
         let mx = bx + ((raw as f32 / 16383.0) * (bw - 4) as f32) as usize;
         fb.rect(mx, by - 6, 4, bh + 12, VALUE);
@@ -278,19 +415,30 @@ fn draw_prog_cell(fb: &mut fb::Fb, s: &State, v: &ProgView, k: usize) {
         Some(d) => { let d: String = d.to_uppercase().chars().take(9).collect(); fb.text(ix + 12, iy + 60, 4, VALUE, &d); }
         None => { fb.text(ix + 12, iy + 60, 3, DIM, "EMPTY"); }
     }
-    if loaded { fb.text(ix + 12, iy + ih - 40, 3, GREEN, "LOADED"); }
+    match &s.morph {
+        Some(m) if m.target == k => {
+            fb.text(ix + 12, iy + ih - 40, 3, CYAN, &format!("{} {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.amount * 100.0));
+            let bw = iw - 24;
+            fb.rect(ix + 12, iy + ih - 12, (m.amount.clamp(0.0, 1.0) * bw as f32) as usize, 6, CYAN);
+        }
+        _ => if loaded { fb.text(ix + 12, iy + ih - 40, 3, GREEN, "LOADED"); },
+    }
 }
+
+// ---- patch / program operations ---------------------------------------------
 
 /// Load a patch and swap the running synth to it (new node after the old, old freed,
 /// in one bundle as the /d_load completion). Values come from `carry` by name.
-fn swap(s: &mut State, dir: &std::path::Path, name: &str, carry: &[(String, f32)], node: &mut i32, send: &dyn Fn(Vec<u8>), now: Instant) -> Result<(), String> {
+fn swap(s: &mut State, dir: &Path, name: &str, carry: &[(String, f32)], node: &mut i32, send: &dyn Fn(Vec<u8>), now: Instant) -> Result<(), String> {
     let (sd, layout) = synthdef::load(dir, name)?;
     let old_names: Vec<Option<String>> = s.params.iter().map(|p| p.as_ref().map(|p| p.name.clone())).collect();
+    let patch_pages = layout.knobs.len().div_ceil(16);
     s.params = build_params(layout.knobs, carry, now);
-    s.music = layout.music; s.titles = layout.titles; s.step = None; s.seq = None;
+    s.offs = vec![0.0; s.params.len()];
+    s.music = layout.music; s.titles = page_titles(&layout.titles, patch_pages); s.step = None; s.seq = None;
     s.buttons = build_buttons(layout.buttons, &s.buttons, true);
-    for b in s.buttons.iter_mut().filter(|b| b.map.mode == synthdef::Mode::Toggle && b.map.name != "play") {
-        if let Some((_, v)) = carry.iter().find(|(n, _)| *n == b.map.name) { b.on = *v > 0.5; }
+    for b in s.buttons.iter_mut().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
+        if let Some(v) = find(carry, &b.map.name) { b.on = v > 0.5; }
     }
     s.def = sd.name.clone();
     s.pages = s.params.len().div_ceil(16).max(1);
@@ -310,31 +458,88 @@ fn swap(s: &mut State, dir: &std::path::Path, name: &str, carry: &[(String, f32)
     Ok(())
 }
 
+/// Set values by name; toggles too (sent at once). Knob values go out with the next send pass.
+fn apply_values(s: &mut State, values: &[(String, f32)], node: i32, send: &dyn Fn(Vec<u8>)) {
+    for p in s.params.iter_mut().flatten().filter(|p| !p.name.starts_with("sys_")) {
+        if let Some(v) = find(values, &p.name) { if v != p.value { p.value = v; p.dirty = true; } }
+    }
+    for b in s.buttons.iter_mut().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
+        if let Some(v) = find(values, &b.map.name) {
+            if (v > 0.5) != b.on { b.on = v > 0.5; send(osc::msg("/n_set", &[Arg::I(node), Arg::S(&b.map.name), Arg::F(b.on as i32 as f32)])); }
+        }
+    }
+}
+
+/// The morph's mix of `from` and `to` at its amount; toggle buttons switch halfway.
+fn morph_values(m: &Morph, toggles: &[String]) -> Vec<(String, f32)> {
+    let a = m.amount.clamp(0.0, 1.0);
+    m.to.values.iter().filter_map(|(n, t)| {
+        let f = find(&m.from, n)?;
+        Some((n.clone(), if toggles.contains(n) { if a >= 0.5 { *t } else { f } } else { f + (t - f) * a }))
+    }).collect()
+}
+
+fn toggles(s: &State) -> Vec<String> { s.buttons.iter().filter(|b| b.map.mode == Mode::Toggle).map(|b| b.map.name.clone()).collect() }
+
 /// Program n: same patch = set the values; another patch = switch to it (needs --spawn).
-fn load_program(s: &mut State, n: usize, progs: &std::path::Path, dir: &std::path::Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
+fn load_program(s: &mut State, n: usize, progs: &Path, dir: &Path, node: &mut i32, send: &dyn Fn(Vec<u8>), spawn: bool, now: Instant) -> bool {
     let Some(p) = programs::load(progs, n) else { println!("program {:02}: empty", n + 1); return false };
     if p.def == s.def {
-        for (k, v) in &p.values {
-            if let Some(q) = s.params.iter_mut().flatten().find(|q| q.name == *k) { q.value = *v; q.dirty = true; }
-            else if let Some(b) = s.buttons.iter_mut().find(|b| b.map.name == *k && b.map.mode == synthdef::Mode::Toggle) {
-                b.on = *v > 0.5;
-                send(osc::msg("/n_set", &[Arg::I(*node), Arg::S(&b.map.name), Arg::F(b.on as i32 as f32)]));
-            }
-        }
+        apply_values(s, &p.values, *node, send);
     } else if spawn {
         let _ = std::fs::write(PATCH_FILE, format!("{}\n", p.def));
-        if let Err(e) = swap(s, dir, &p.def, &p.values, node, send, now) { eprintln!("program {:02}: {e}", n + 1); return false; }
+        let mut carry = p.values.clone();
+        carry.extend(s.params.iter().flatten().filter(|q| q.name.starts_with("sys_")).map(|q| (q.name.clone(), q.value)));
+        if let Err(e) = swap(s, dir, &p.def, &carry, node, send, now) { eprintln!("program {:02}: {e}", n + 1); return false; }
     } else { eprintln!("program {:02} is {}: switching patches needs --spawn", n + 1, p.def); return false; }
-    for kn in s.knobs.iter_mut() { kn.picked = false; }
+    s.unpick();
     s.program = Some(n);
+    s.morph = None;
     println!("program {:02} loaded ({})", n + 1, p.def);
     true
+}
+
+/// Recording: a 2-channel 24-bit WAV of the main output, written by scsynth (DiskOut in
+/// the bc_rec def, after everything else in the root group).
+fn rec_start(dir: &Path, send: &dyn Fn(Vec<u8>)) -> Option<String> {
+    let _ = std::fs::create_dir_all(dir);
+    let n = (1..1000).find(|n| !dir.join(format!("rec-{n:03}.wav")).exists())?;
+    let path = dir.join(format!("rec-{n:03}.wav")).to_string_lossy().into_owned();
+    let start = osc::msg("/s_new", &[Arg::S("bc_rec"), Arg::I(REC_NODE), Arg::I(1), Arg::I(0), Arg::S("buf"), Arg::F(REC_BUF as f32)]);
+    let write = osc::msg("/b_write", &[Arg::I(REC_BUF), Arg::S(&path), Arg::S("wav"), Arg::S("int24"), Arg::I(0), Arg::I(0), Arg::I(1), Arg::B(&start)]);
+    send(osc::msg("/b_alloc", &[Arg::I(REC_BUF), Arg::I(65536), Arg::I(2), Arg::B(&write)]));
+    println!("recording {path}");
+    Some(path)
+}
+
+fn rec_stop(send: &dyn Fn(Vec<u8>)) {
+    send(osc::msg("/n_free", &[Arg::I(REC_NODE)]));
+    let free = osc::msg("/b_free", &[Arg::I(REC_BUF)]);
+    send(osc::msg("/b_close", &[Arg::I(REC_BUF), Arg::B(&free)]));
+    println!("recording stopped");
+}
+
+fn load_system(progs: &Path) -> Vec<(String, f32)> {
+    std::fs::read_to_string(progs.join("system.txt")).ok().and_then(|t| programs::parse(&t)).map(|p| p.values).unwrap_or_default()
+}
+
+fn save_system(s: &State, progs: &Path) {
+    let values = s.params.iter().flatten().filter(|p| p.name.starts_with("sys_")).map(|p| (p.name.clone(), p.value)).collect();
+    let _ = std::fs::create_dir_all(progs);
+    let _ = std::fs::write(progs.join("system.txt"), programs::format(&programs::Program { def: "system".into(), values }));
+}
+
+fn set_play(s: &mut State, on: bool, node: i32, send: &dyn Fn(Vec<u8>)) {
+    if let Some(b) = s.buttons.iter_mut().find(|b| b.map.name == "play") {
+        if b.on != on { b.on = on; send(osc::msg("/n_set", &[Arg::I(node), Arg::S("play"), Arg::F(on as i32 as f32)])); }
+    }
 }
 
 fn main() {
     let mut def = "bc_perf".to_string(); let mut spawn = false; let mut display = false;
     let mut node = 3000i32; let mut port = 57110u16; let mut dev: Option<String> = None;
     let mut synthdefs: Option<PathBuf> = None; let mut progs: Option<PathBuf> = None;
+    let mut want = "picope".to_string();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -344,27 +549,31 @@ fn main() {
             "--node" => node = it.next().and_then(|v| v.parse().ok()).unwrap_or(node),
             "--port" => port = it.next().and_then(|v| v.parse().ok()).unwrap_or(port),
             "--dev" => dev = it.next(),
+            "--controller" => want = it.next().unwrap_or(want),
             "--synthdefs" => synthdefs = it.next().map(PathBuf::from),
             "--programs" => progs = it.next().map(PathBuf::from),
-            _ => { eprintln!("usage: bcknobs [--def NAME] [--spawn] [--display] [--node N] [--port N] [--dev PATH] [--synthdefs DIR] [--programs DIR]"); std::process::exit(2); }
+            _ => { eprintln!("usage: bcknobs [--def NAME] [--spawn] [--display] [--node N] [--port N] [--dev PATH] [--controller ID] [--synthdefs DIR] [--programs DIR]"); std::process::exit(2); }
         }
     }
     // default: <bundle>/synthdefs, the binary living in <bundle>/bin
     let synthdefs = synthdefs.unwrap_or_else(|| {
         std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("synthdefs"))).unwrap_or_else(|| "synthdefs".into())
     });
-    let progs = progs.unwrap_or_else(|| synthdefs.parent().map_or("programs".into(), |b| b.join("programs")));
+    let bundle = synthdefs.parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
+    let progs = progs.unwrap_or_else(|| bundle.join("programs"));
+    let recs = bundle.join("recordings");
     let (sd, layout) = synthdef::load(&synthdefs, &def).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
     let now = Instant::now();
-    let pages = layout.knobs.len().div_ceil(16).max(1);
+    let patch_pages = layout.knobs.len().div_ceil(16);
+    let params = build_params(layout.knobs, &load_system(&progs), now);
     let mut s = State {
-        def: sd.name.clone(),
-        params: build_params(layout.knobs, &[], now),
-        knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0, pages,
-        midi: None, music: layout.music, titles: layout.titles, step: None, seq: None, view: None, program: None,
+        def: sd.name.clone(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params,
+        knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
+        midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
+        view: None, program: None, morph: None, fine: false, rec: None,
     };
     let names: Vec<&str> = s.params.iter().map(|p| p.as_ref().map_or("-", |p| p.name.as_str())).collect();
-    println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, pages, names.join(" "), button_names(&s));
+    println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, s.pages, names.join(" "), button_names(&s));
 
     let sock = UdpSocket::bind("127.0.0.1:0").expect("udp bind");
     let target = format!("127.0.0.1:{port}");
@@ -389,26 +598,32 @@ fn main() {
     for (k, &cc) in KNOB_CC.iter().enumerate() { cc_to_knob[cc as usize] = k; }
 
     let (tx, rx) = mpsc::channel::<Ev>();
-    { let tx = tx.clone(); std::thread::spawn(move || midi_thread(dev, tx)); }
-    // replies from scsynth: /step or /seq <node> <id> <index> from SendReply (after /notify 1)
+    let outs: Arc<Mutex<midiio::Outs>> = Arc::default();
+    { let (tx, outs) = (tx.clone(), outs.clone()); std::thread::spawn(move || midi_scanner(dev, want, outs, tx)); }
+    let (clk_tx, clk_rx) = mpsc::channel::<Duration>();
+    { let outs = outs.clone(); std::thread::spawn(move || clock_thread(clk_rx, outs)); }
+    // replies from scsynth (after /notify 1): /step /seq <node> <id> <index>, /clk, /note
     send(osc::msg("/notify", &[Arg::I(1)]));
     { let tx = tx.clone(); std::thread::spawn(move || {
         let mut buf = [0u8; 1024];
         while let Ok(n) = reply_sock.recv(&mut buf) {
-            for (addr, m) in [("/step", Mark::Step), ("/seq", Mark::Seq)] {
-                if let Some(v) = osc::parse_last_float(&buf[..n], addr) { if tx.send(Ev::Mark(m, v.max(0.0) as usize)).is_err() { return; } }
-            }
+            let m = &buf[..n];
+            let ev = if let Some(v) = osc::parse_floats(m, "/step") { v.last().map(|i| Ev::Mark(Mark::Step, i.max(0.0) as usize)) }
+                else if let Some(v) = osc::parse_floats(m, "/seq") { v.last().map(|i| Ev::Mark(Mark::Seq, i.max(0.0) as usize)) }
+                else if let Some(v) = osc::parse_floats(m, "/clk") { Some(Ev::Clk(v.last().is_some_and(|p| *p > 0.5))) }
+                else { osc::parse_floats(m, "/note").map(|v| Ev::Note(v.into_iter().skip(2).collect())) };
+            if let Some(ev) = ev { if tx.send(ev).is_err() { return; } }
         }
     }); }
 
     let mut fbuf = None;
     if display {
         match fb::Fb::open() { Ok(f) => fbuf = Some(f), Err(e) => eprintln!("display: /dev/fb0: {e}") }
-        match input::find("TRIMUI Player1").or_else(|| Some("/dev/input/event3".into())) {
-            Some(path) => { let tx = tx.clone(); std::thread::spawn(move || {
+        if let Some(path) = input::find("TRIMUI Player1").or_else(|| Some("/dev/input/event3".into())) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
                 if let Err(e) = input::run(&path, |c, v| { let _ = tx.send(Ev::Pad(c, v)); }) { eprintln!("buttons: {path}: {e}"); }
-            }); }
-            None => {}
+            });
         }
     }
     drop(tx);
@@ -421,12 +636,63 @@ fn main() {
     let mut midi_ev: Vec<midi::Ev> = Vec::new();
     let mut last_bytes = Instant::now();
     let verbose = std::env::var_os("BCKNOBS_VERBOSE").is_some();
+    let mut modu: Vec<mods::Mod> = (0..MODS).map(|i| mods::Mod::new(0x9E37_79B9u32.wrapping_mul(i as u32 + 1))).collect();
+    let mut last_mod = Instant::now();
+    let mut sys_dirty: Option<Instant> = None;
+    let mut ext_count: u32 = 0;
+    let mut last_clk: Option<Instant> = None;
+    let mut clock_running = false;
+    let mut note_offs: Vec<(Instant, u8, u8)> = Vec::new();
+    let mut last_status = Instant::now();
 
     loop {
-        match rx.recv_timeout(SEND_INTERVAL) {
+        match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(Ev::Bytes(bytes)) => {
                 for b in bytes { parser.feed(b, &mut midi_ev); }
                 last_bytes = Instant::now();
+            }
+            Ok(Ev::Realtime(b)) => {
+                if s.choice("sys_clock", 2) == 1 {
+                    match b {
+                        midiio::CLOCK => {
+                            if ext_count % 6 == 0 { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("t_clk"), Arg::F(1.0)])); }
+                            ext_count = ext_count.wrapping_add(1);
+                        }
+                        midiio::START => { ext_count = 0; set_play(&mut s, true, node, &send); header_dirty = true; }
+                        midiio::CONTINUE => { set_play(&mut s, true, node, &send); header_dirty = true; }
+                        midiio::STOP => { set_play(&mut s, false, node, &send); header_dirty = true; }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Ev::Clk(playing)) => {
+                let now = Instant::now();
+                if playing && s.choice("sys_clkout", 2) == 1 && s.choice("sys_clock", 2) == 0 {
+                    if !clock_running { outs.lock().unwrap().send(&[midiio::START]); clock_running = true; }
+                    let iv = last_clk.map(|t| now.duration_since(t)).filter(|d| *d < Duration::from_secs(1)).unwrap_or(Duration::from_millis(125));
+                    let _ = clk_tx.send(iv);
+                }
+                last_clk = Some(now);
+            }
+            Ok(Ev::Note(v)) => {
+                if s.choice("sys_notes", 2) == 1 && v.len() >= 7 {
+                    let ti = v[0] as usize;
+                    let ch = if ti == 3 { 9 } else { ti as u8 };
+                    let nv = (v[4] as usize).clamp(1, 3);
+                    let len = Duration::from_secs_f32(v[5].clamp(0.02, 4.0));
+                    let vel = v[6].clamp(1.0, 127.0) as u8;
+                    let mut o = outs.lock().unwrap();
+                    if o.any() {
+                        if ch != 9 { o.send(&midiio::bend(ch, v[1] - v[1].round())); }
+                        let now = Instant::now();
+                        for m in &v[1..1 + nv] {
+                            let note = m.round().clamp(0.0, 127.0) as u8;
+                            if let Some(i) = note_offs.iter().position(|&(_, c, n)| c == ch && n == note) { note_offs.remove(i); o.send(&midiio::note_off(ch, note)); }
+                            o.send(&midiio::note_on(ch, note, vel));
+                            note_offs.push((now + len, ch, note));
+                        }
+                    }
+                }
             }
             Ok(Ev::Mark(m, i)) => {
                 let cur = if m == Mark::Step { s.step } else { s.seq };
@@ -450,18 +716,27 @@ fn main() {
                 match code {
                     input::BTN_SELECT if value != 2 => { if down { combo = false } else if !combo { tap_select = true } select = down; }
                     input::BTN_START => { start = down; if down && select { combo = true } }
+                    input::BTN_X if value != 2 => { if s.fine != down { s.fine = down; s.unpick(); header_dirty = true; cells_dirty = [true; 16]; } }
                     _ => {}
                 }
                 if select && start {
                     println!("quit (SELECT+START)");
+                    if s.rec.is_some() { rec_stop(&send); }
+                    if clock_running { outs.lock().unwrap().send(&[midiio::STOP]); }
                     send(osc::msg("/n_free", &[Arg::I(node)]));
                     if let Some(f) = fbuf.as_mut() { f.rect(0, 0, f.w, f.h, 0xFF000000); f.flush(); }
                     std::process::exit(0);
                 }
                 if value == 2 { continue; } // autorepeat
+                if code == input::BTN_Y && down { // record
+                    if s.rec.take().is_some() { rec_stop(&send); } else if let Some(p) = rec_start(&recs, &send) { s.rec = Some((Instant::now(), p)); }
+                    header_dirty = true;
+                    continue;
+                }
                 if tap_select { // SELECT: open / close the PROGRAMS page
                     s.view = match s.view { Some(_) => None, None => Some(ProgView { sel: s.program.unwrap_or(0), armed: false, list: programs::list(&progs) }) };
-                    for kn in s.knobs.iter_mut() { kn.picked = false; }
+                    if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; }
+                    s.unpick();
                     header_dirty = true; cells_dirty = [true; 16];
                     continue;
                 }
@@ -469,12 +744,15 @@ fn main() {
                     let mut target = None;
                     match code {
                         input::BTN_A if down => target = Some(sel),
-                        input::BTN_B if down => s.view = None,
+                        input::BTN_B if down => {
+                            if s.view.as_ref().is_some_and(|v| v.armed) { if let Some(v) = s.view.as_mut() { v.armed = false; } }
+                            else { s.view = None; if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; } }
+                        }
                         input::BTN_START if down && !select => {
                             let armed = s.view.as_ref().is_some_and(|v| v.armed);
                             if armed {
                                 match programs::save(&progs, sel, &s.snapshot()) {
-                                    Ok(()) => { println!("program {:02} stored ({})", sel + 1, s.def); s.program = Some(sel); }
+                                    Ok(()) => { println!("program {:02} stored ({})", sel + 1, s.def); s.program = Some(sel); s.morph = None; }
                                     Err(e) => eprintln!("program {:02}: {e}", sel + 1),
                                 }
                                 if let Some(v) = s.view.as_mut() { v.armed = false; v.list = programs::list(&progs); }
@@ -482,10 +760,22 @@ fn main() {
                         }
                         input::BTN_L1 | input::BTN_R1 if down => {
                             let list = s.view.as_ref().map(|v| v.list.clone()).unwrap_or_default();
-                            let from = s.program.unwrap_or(sel);
+                            let from = s.morph.as_ref().map(|m| m.target).or(s.program).unwrap_or(sel);
                             let n = programs::COUNT;
-                            target = (1..=n).map(|d| if code == input::BTN_R1 { (from + d) % n } else { (from + n - d) % n })
+                            let next = (1..=n).map(|d| if code == input::BTN_R1 { (from + d) % n } else { (from + n - d) % n })
                                 .find(|&i| list.get(i).is_some_and(|d| d.is_some()));
+                            if let Some(t) = next {
+                                match programs::load(&progs, t) {
+                                    Some(p) if p.def == s.def => {
+                                        let secs = Hint::exp(s.get("sys_morph"), 0.5, 120.0);
+                                        s.morph = Some(Morph { target: t, from: s.carry(), to: p, amount: 0.0, start: None, glide: Some((Instant::now(), secs)) });
+                                        s.unpick();
+                                        println!("glide to program {:02} over {secs:.1} s", t + 1);
+                                    }
+                                    _ => target = Some(t), // another patch: switch at once
+                                }
+                                if let Some(v) = s.view.as_mut() { v.sel = t; v.armed = false; }
+                            }
                         }
                         _ => {}
                     }
@@ -493,7 +783,7 @@ fn main() {
                         if load_program(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) { watched = watch_key(&synthdefs, &s.def); }
                         if let Some(v) = s.view.as_mut() { v.sel = t; v.armed = false; }
                     }
-                    if s.view.is_none() { for kn in s.knobs.iter_mut() { kn.picked = false; } }
+                    if s.view.is_none() { s.unpick(); }
                     header_dirty = true; cells_dirty = [true; 16];
                     continue;
                 }
@@ -502,7 +792,7 @@ fn main() {
                     input::BTN_B => midi_ev.push(midi::Ev::Button(1, down)), // = controller button 2
                     input::BTN_L1 | input::BTN_R1 if down && s.pages > 1 => {
                         s.page = if code == input::BTN_R1 { (s.page + 1) % s.pages } else { (s.page + s.pages - 1) % s.pages };
-                        for kn in s.knobs.iter_mut() { kn.picked = false; } // keep raw: crossing still detectable
+                        s.unpick(); // keep raw: crossing still detectable
                         header_dirty = true; cells_dirty = [true; 16];
                     }
                     _ => {}
@@ -521,34 +811,60 @@ fn main() {
                     let slot = s.slot(k);
                     let mut kn = s.knobs[k];
                     if let Some(prev) = kn.raw { if prev.abs_diff(raw) < DEADBAND { continue; } }
-                    if let Some(v) = s.view.as_mut() { // PROGRAMS page: moving a knob picks its cell
-                        if v.sel != k { cells_dirty[v.sel] = true; v.sel = k; v.armed = false; cells_dirty[k] = true; header_dirty = true; }
+                    let pos = raw as f32 / 16383.0;
+                    if s.view.is_some() { // PROGRAMS page: knob n morphs towards program n
+                        if let Some(v) = s.view.as_mut() { if v.sel != k { cells_dirty[v.sel] = true; v.sel = k; v.armed = false; } }
+                        let same = s.morph.as_ref().is_some_and(|m| m.target == k && m.glide.is_none());
+                        if !same {
+                            s.morph = programs::load(&progs, k).filter(|p| p.def == s.def)
+                                .map(|p| Morph { target: k, from: s.carry(), to: p, amount: 0.0, start: Some(pos), glide: None });
+                        } else if let Some(mut m) = s.morph.take() {
+                            let p0 = m.start.unwrap_or(pos);
+                            m.amount = ((pos - p0).abs() / p0.max(1.0 - p0).max(0.05)).clamp(0.0, 1.0);
+                            { let v = morph_values(&m, &toggles(&s)); apply_values(&mut s, &v, node, &send); }
+                            if m.amount >= 0.999 { s.program = Some(k); }
+                            s.morph = Some(m);
+                        }
                         s.knobs[k].raw = Some(raw);
+                        cells_dirty[k] = true; header_dirty = true;
                         continue;
                     }
-                    let pos = raw as f32 / 16383.0;
+                    let prev_pos = kn.raw.map(|r| r as f32 / 16383.0);
+                    let mut changed = None;
                     if let Some(Some(p)) = s.params.get_mut(slot) {
-                        if !kn.picked {
-                            let crossed = kn.raw.map_or(false, |r| (r as f32 / 16383.0 - p.value).signum() != (pos - p.value).signum());
-                            if crossed || (pos - p.value).abs() <= PICKUP_TOL { kn.picked = true; println!("knob {:2} picked up {}", k + 1, p.name); }
+                        if s.fine {
+                            // FINE: the knob moves the value by a tenth of its own movement
+                            if let Some(pp) = prev_pos { p.value = (p.value + (pos - pp) * FINE).clamp(0.0, 1.0); p.dirty = true; changed = Some(p.name.clone()); }
+                        } else {
+                            if !kn.picked {
+                                let crossed = kn.raw.map_or(false, |r| (r as f32 / 16383.0 - p.value).signum() != (pos - p.value).signum());
+                                if crossed || (pos - p.value).abs() <= PICKUP_TOL { kn.picked = true; println!("knob {:2} picked up {}", k + 1, p.name); }
+                            }
+                            if kn.picked { p.value = pos; p.dirty = true; changed = Some(p.name.clone()); }
                         }
-                        if kn.picked { p.value = pos; p.dirty = true; }
                     }
-                    let relabel = s.params.get(slot).and_then(|p| p.as_ref()).is_some_and(|p| p.hint == synthdef::Hint::Scale);
                     kn.raw = Some(raw);
                     s.knobs[k] = kn;
                     cells_dirty[k] = true;
-                    let palette = s.params.get(slot).and_then(|p| p.as_ref()).is_some_and(|p| p.hint == synthdef::Hint::Step);
-                    if relabel || palette { cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
+                    if let Some(name) = changed {
+                        let hint = s.params[slot].as_ref().map(|p| p.hint.clone());
+                        if matches!(hint, Some(Hint::Scale) | Some(Hint::Step)) { cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
+                        if name.starts_with("sys_") {
+                            sys_dirty = Some(Instant::now());
+                            if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); header_dirty = true; }
+                            if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && clock_running { outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false; }
+                        }
+                        if name.starts_with("mod") { cells_dirty = [true; 16]; }
+                    }
                 }
                 midi::Ev::Button(cc, down) => {
                     let n = cc as usize + 1;
                     let Some(b) = s.buttons.iter_mut().find(|b| b.map.n == n) else { continue };
                     let send_val = match (b.map.mode, down) {
-                        (synthdef::Mode::Toggle, true) => { b.on = !b.on; Some(b.on) }
-                        (synthdef::Mode::Toggle, false) => None,
-                        (synthdef::Mode::Hold, d) => { if b.on == d { None } else { b.on = d; Some(d) } }
-                        (synthdef::Mode::Trig, d) => { b.on = d; if d { Some(true) } else { None } }
+                        (Mode::Toggle, true) => { b.on = !b.on; Some(b.on) }
+                        (Mode::Toggle, false) => None,
+                        (Mode::Hold, d) => { if b.on == d { None } else { b.on = d; Some(d) } }
+                        (Mode::Trig, d) => { b.on = d; if d { Some(true) } else { None } }
                     };
                     if let Some(v) = send_val {
                         send(osc::msg("/n_set", &[Arg::I(node), Arg::S(&b.map.name), Arg::F(v as i32 as f32)]));
@@ -559,13 +875,52 @@ fn main() {
             }
         }
         let now = Instant::now();
-        for p in s.params.iter_mut().flatten() {
-            if p.dirty && now.duration_since(p.last_sent) >= SEND_INTERVAL {
-                send(osc::msg("/n_set", &[Arg::I(node), Arg::S(&p.name), Arg::F(p.value)]));
-                p.dirty = false; p.last_sent = now;
-                if verbose { println!("{} = {:.4}", p.name, p.value); }
+        // clock out: stop when the synth stops playing
+        if clock_running && (!s.play_on() || last_clk.map_or(true, |t| now.duration_since(t) > Duration::from_secs(1))) {
+            outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false;
+        }
+        // note offs
+        if !note_offs.is_empty() {
+            let mut o = outs.lock().unwrap();
+            note_offs.retain(|&(t, ch, note)| if t <= now { o.send(&midiio::note_off(ch, note)); false } else { true });
+        }
+        // glide between programs
+        if let Some(mut m) = s.morph.take() {
+            if let Some((t0, secs)) = m.glide {
+                m.amount = (now.duration_since(t0).as_secs_f32() / secs.max(0.01)).min(1.0);
+                { let v = morph_values(&m, &toggles(&s)); apply_values(&mut s, &v, node, &send); }
+                if m.amount >= 1.0 { s.program = Some(m.target); println!("glide done: program {:02}", m.target + 1); }
+                else { s.morph = Some(m); }
+                header_dirty = true;
+                if s.view.is_some() { cells_dirty = [true; 16]; } else { for (k, d) in cells_dirty.iter_mut().enumerate() { if s.params.get(s.page * 16 + k).is_some_and(|p| p.is_some()) { *d = true; } } }
+            } else { s.morph = Some(m); }
+        }
+        // modulators -> offsets per param
+        let dt = now.duration_since(last_mod).as_secs_f32().min(0.1);
+        last_mod = now;
+        let mut offs = vec![0.0f32; s.params.len()];
+        for (i, m) in modu.iter_mut().enumerate() {
+            let n = i + 1;
+            let depth = s.get(&format!("mod{n}_depth")) * 2.0 - 1.0;
+            let out = m.tick(s.choice(&format!("mod{n}_shape"), mods::SHAPES.len()), Hint::exp(s.get(&format!("mod{n}_rate")), 0.01, 5.0), dt);
+            if depth.abs() < 0.005 { continue; }
+            if let Some(d) = s.dest(s.get(&format!("mod{n}_dest"))) { offs[d] += depth * 0.5 * out; }
+        }
+        let modulated: Vec<usize> = offs.iter().enumerate().filter(|(_, o)| **o != 0.0).map(|(i, _)| i).collect();
+        let had: Vec<usize> = s.offs.iter().enumerate().filter(|(_, o)| **o != 0.0).map(|(i, _)| i).collect();
+        s.offs = offs;
+        // send changed values (knob value + modulation)
+        for (i, p) in s.params.iter_mut().enumerate() {
+            let Some(p) = p.as_mut() else { continue };
+            if p.local { p.dirty = false; continue; }
+            let v = (p.value + s.offs[i]).clamp(0.0, 1.0);
+            if (p.dirty || (v - p.sent).abs() > 0.0005) && now.duration_since(p.last_sent) >= SEND_INTERVAL {
+                send(osc::msg("/n_set", &[Arg::I(node), Arg::S(&p.name), Arg::F(v)]));
+                p.dirty = false; p.last_sent = now; p.sent = v;
+                if verbose { println!("{} = {:.4}", p.name, v); }
             }
         }
+        if let Some(t) = sys_dirty { if now.duration_since(t) > Duration::from_secs(2) { save_system(&s, &progs); sys_dirty = None; } }
         if spawn && now.duration_since(last_watch) >= WATCH_INTERVAL {
             last_watch = now;
             let key = watch_key(&synthdefs, &s.def);
@@ -579,14 +934,20 @@ fn main() {
             }
         }
         if let Some(f) = fbuf.as_mut() {
-            if now.duration_since(last_draw) >= DRAW_INTERVAL && (header_dirty || cells_dirty.contains(&true)) {
-                if header_dirty { draw_header(f, &s); header_dirty = false; }
-                for k in 0..16 {
-                    if !cells_dirty[k] { continue; }
-                    match &s.view { Some(v) => draw_prog_cell(f, &s, v, k), None => draw_cell(f, &s, k) }
-                    cells_dirty[k] = false;
+            if now.duration_since(last_draw) >= DRAW_INTERVAL {
+                if s.view.is_none() { // modulated cells move
+                    for i in modulated.iter().chain(&had) { if i / 16 == s.page { cells_dirty[i % 16] = true; } }
                 }
-                f.flush();
+                if s.rec.is_some() && now.duration_since(last_status) >= Duration::from_secs(1) { header_dirty = true; last_status = now; }
+                if header_dirty || cells_dirty.contains(&true) {
+                    if header_dirty { draw_header(f, &s, now); header_dirty = false; }
+                    for k in 0..16 {
+                        if !cells_dirty[k] { continue; }
+                        match &s.view { Some(v) => draw_prog_cell(f, &s, v, k), None => draw_cell(f, &s, k) }
+                        cells_dirty[k] = false;
+                    }
+                    f.flush();
+                }
                 last_draw = now;
             }
         }

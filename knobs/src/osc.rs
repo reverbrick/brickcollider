@@ -37,7 +37,27 @@ pub fn bundle(msgs: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 
+/// If `msg` is an OSC message to `addr`, all its arguments as floats (f or i).
+pub fn parse_floats(msg: &[u8], addr: &str) -> Option<Vec<f32>> {
+    let str_end = |from: usize| msg.get(from..)?.iter().position(|&b| b == 0).map(|p| from + p);
+    let a_end = str_end(0)?;
+    if &msg[..a_end] != addr.as_bytes() { return None; }
+    let t0 = (a_end + 4) & !3;
+    let t_end = str_end(t0)?;
+    let tags = msg.get(t0..t_end)?;
+    if tags.first() != Some(&b',') { return None; }
+    let mut p = (t_end + 4) & !3;
+    let mut out = Vec::with_capacity(tags.len());
+    for &t in &tags[1..] {
+        let w: [u8; 4] = msg.get(p..p + 4)?.try_into().ok()?;
+        match t { b'f' => out.push(f32::from_be_bytes(w)), b'i' => out.push(i32::from_be_bytes(w) as f32), _ => return None }
+        p += 4;
+    }
+    Some(out)
+}
+
 /// If `msg` is an OSC message to `addr`, its last argument as a float (f or i).
+#[allow(dead_code)]
 pub fn parse_last_float(msg: &[u8], addr: &str) -> Option<f32> {
     let str_end = |from: usize| msg.get(from..)?.iter().position(|&b| b == 0).map(|p| from + p);
     let a_end = str_end(0)?;
@@ -67,6 +87,7 @@ mod tests {
         assert_eq!(super::parse_last_float(&m, "/step"), Some(7.0));
         assert_eq!(super::parse_last_float(&m, "/stop"), None);
         assert_eq!(super::parse_last_float(b"/step", "/step"), None);
+        assert_eq!(super::parse_floats(&m, "/step"), Some(vec![3001.0, -1.0, 7.0]));
     }
     #[test] fn blob_and_bundle() {
         let m = super::msg("/x", &[super::Arg::B(&[1, 2, 3])]);
