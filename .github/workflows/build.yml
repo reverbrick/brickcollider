@@ -112,8 +112,20 @@ jobs:
           mkdir -p /mnt/SDCARD && ln -sfn "$PWD/out/BrickCollider" /mnt/SDCARD/BrickCollider
           export LD_LIBRARY_PATH="$PWD/out/BrickCollider/lib"
           S=out/BrickCollider/bin/sclang; OUTD="$PWD/out/BrickCollider/synthdefs"
-          timeout 300 $S examples/tests/synthdefs.scd "$OUTD" < /dev/null
-          for f in out/BrickCollider/patches/*.scd; do timeout 120 $S "$f" "$OUTD" < /dev/null || echo "FAILED: $f"; done
+          # sclang can hang in its own shutdown after the work is done: once it prints
+          # "cleaning up OSC" (or an ERROR), stop it (as bcknobs does on the Brick)
+          compile() {
+            $S -u 57999 "$1" "$OUTD" < /dev/null > sc.log 2>&1 & p=$!
+            for _ in $(seq 240); do
+              kill -0 $p 2>/dev/null || break
+              grep -qE "cleaning up OSC|ERROR" sc.log && { sleep 0.5; break; }
+              sleep 0.5
+            done
+            kill -9 $p 2>/dev/null || true; wait $p 2>/dev/null || true
+            grep -qE "ERROR" sc.log && { echo "FAILED: $1"; grep -A3 ERROR sc.log | head -12; } || grep -E "UGens|wrote" sc.log || true
+          }
+          compile examples/tests/synthdefs.scd
+          for f in out/BrickCollider/patches/*.scd; do compile "$f"; done
           ls -l "$OUTD"
 
       - name: Stamp the compiled patches (so the Brick knows they match their sources)

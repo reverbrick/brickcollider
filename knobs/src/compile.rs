@@ -113,10 +113,17 @@ pub fn run(d: &Dirs, name: &str) -> Outcome {
         .current_dir(&d.sources).stdin(Stdio::null()).stdout(log).stderr(log2).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => return fail(vec![format!("SCLANG: {e}")]) };
     let mut errored: Option<Instant> = None;
+    let mut ending: Option<Instant> = None; // "cleaning up OSC": the script is done
     loop {
         if let Ok(Some(_)) = child.try_wait() { break; }
+        // sclang sometimes hangs in its own shutdown after the work is done (seen in CI
+        // and on the Brick): stop it shortly after it says it is cleaning up
+        if ending.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) { let _ = child.kill(); let _ = child.wait(); break; }
         if t0.elapsed() > LIMIT { let _ = child.kill(); let _ = child.wait(); return fail(vec![format!("TIMED OUT AFTER {} S", LIMIT.as_secs())]); }
-        if errored.is_none() && std::fs::read_to_string(LOG).is_ok_and(|t| t.contains("ERROR")) { errored = Some(Instant::now()); }
+        if let Ok(t) = std::fs::read_to_string(LOG) {
+            if errored.is_none() && t.contains("ERROR") { errored = Some(Instant::now()); }
+            if ending.is_none() && t.contains("cleaning up OSC") { ending = Some(Instant::now()); }
+        }
         // an error: give sclang a moment to print the rest, then stop it
         if errored.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) { let _ = child.kill(); let _ = child.wait(); break; }
         std::thread::sleep(Duration::from_millis(100));
