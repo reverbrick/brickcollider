@@ -76,6 +76,12 @@ const PATCH_FILE: &str = "/tmp/brickcollider/patch";
 const MODS: usize = 4;
 const REC_NODE: i32 = 2900;
 const REC_BUF: i32 = 900;
+/// The bc_master synth (instrument level), at the tail of the root group.
+const MASTER_NODE: i32 = 2800;
+/// SYS LEVEL: the instrument's own volume in dB, LEVEL_LO..LEVEL_HI (0 = off).
+const LEVEL_LO: i32 = -30;
+const LEVEL_HI: i32 = 12;
+const LEVEL_UNITY: f32 = -LEVEL_LO as f32 / (LEVEL_HI - LEVEL_LO) as f32;
 
 fn mtime(p: &Path) -> Option<std::time::SystemTime> { std::fs::metadata(p).ok()?.modified().ok() }
 
@@ -118,7 +124,7 @@ fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)],
     v.push(mk("sys_clkout".into(), 0.0, onoff(), true));
     v.push(mk("sys_notes".into(), 0.0, onoff(), true));
     v.push(mk("sys_morph".into(), 0.4, Hint::Exp(0.5, 120.0), true));
-    v.push(mk("sys_volume".into(), 0.85, Hint::Int(0, 100), true));
+    v.push(mk("sys_level".into(), LEVEL_UNITY, Hint::Int(LEVEL_LO, LEVEL_HI), true)); // dB
     v.extend((0..11).map(|_| None));
     v
 }
@@ -187,6 +193,7 @@ struct State {
     fine: bool,
     rec: Option<(Instant, String)>,
     vol_shown: Option<Instant>, // volume buttons pressed: show VOL in the header for a while
+    hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -352,7 +359,7 @@ fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
     let x = if s.midi.is_some() { 1024 - 16 - 4 * 18 - 8 } else { 1024 - 16 - 7 * 18 - 8 };
     let (txt, col) = if let Some(t) = s.vol_shown.filter(|t| now.duration_since(*t) < Duration::from_secs(2)) {
         let _ = t;
-        (format!("VOL {}", (s.get("sys_volume") * 100.0).round() as i32), GREEN)
+        (s.hw_vol.map_or("VOL --".into(), |r| format!("VOL {}", hw_percent(r))), GREEN)
     } else if let Some((t, _)) = &s.rec {
         let e = now.duration_since(*t).as_secs();
         (format!("REC {}:{:02}", e / 60, e % 60), RED)
@@ -593,16 +600,30 @@ fn save_system(s: &State, progs: &Path) {
     let _ = std::fs::write(progs.join("system.txt"), programs::format(&programs::Program { def: "system".into(), values }));
 }
 
-/// Output volume 0..1 (SYS VOLUME, the Brick's volume buttons) on the codec's hardware
-/// "digital volume": 0..63, inverted (0 = loudest), the control NextUI uses for the
-/// speaker. jackd writes to the hardware directly, so NextUI's volume keys do nothing
-/// while BrickCollider runs; bcknobs handles them itself.
-fn apply_volume(v: f32) {
-    let raw = (63.0 * (1.0 - v.clamp(0.0, 1.0))).round() as i32;
+/// System volume (the Brick's volume buttons): the codec's hardware "digital volume",
+/// 0..63, inverted (0 = loudest), the control NextUI uses. jackd writes to the hardware
+/// directly, so NextUI's volume keys do nothing while BrickCollider runs; bcknobs
+/// handles them itself and starts from whatever level the codec has.
+fn read_hw_volume() -> Option<i32> {
+    let out = std::process::Command::new("amixer").args(["-c", "0", "cget", "name=digital volume"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().find_map(|l| l.trim().strip_prefix(": values=")).and_then(|v| v.trim().parse().ok())
+}
+fn hw_percent(raw: i32) -> i32 { ((63 - raw.clamp(0, 63)) as f32 * 100.0 / 63.0).round() as i32 }
+fn apply_hw_volume(raw: i32) {
     std::thread::spawn(move || {
         let _ = std::process::Command::new("amixer").args(["-q", "-c", "0", "cset", "name=digital volume", &raw.to_string()])
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     });
+}
+
+/// Instrument level (SYS LEVEL, dB) as a gain for bc_master; the lowest value is off.
+fn level_gain(s: &State) -> f32 {
+    let db = LEVEL_LO as f32 + s.get("sys_level").clamp(0.0, 1.0) * (LEVEL_HI - LEVEL_LO) as f32;
+    if db <= LEVEL_LO as f32 + 0.5 { 0.0 } else { 10f32.powf(db / 20.0) }
+}
+fn master_new(s: &State) -> Vec<u8> {
+    osc::msg("/s_new", &[Arg::S("bc_master"), Arg::I(MASTER_NODE), Arg::I(1), Arg::I(0), Arg::S("gain"), Arg::F(level_gain(s))])
 }
 
 fn set_play(s: &mut State, on: bool, node: i32, send: &dyn Fn(Vec<u8>)) {
@@ -665,7 +686,7 @@ fn main() {
         def: sd.name.clone(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params,
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
-        view: None, patch: None, program: None, morph: None, fine: false, rec: None, vol_shown: None,
+        view: None, patch: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
     };
     s.patch = start_patch;
     s.program = start_set.map(|(_, n)| n);
@@ -673,7 +694,7 @@ fn main() {
         if let Some(v) = find(&start_values, &b.map.name) { b.on = v > 0.5; }
     }
     if let Some(p) = s.patch { println!("patch {:02}, set {}", p + 1, s.program.map_or("--".into(), |n| format!("{:02}", n + 1))); }
-    if display { apply_volume(s.get("sys_volume")); }
+    if display { s.hw_vol = read_hw_volume(); }
     let names: Vec<&str> = s.params.iter().map(|p| p.as_ref().map_or("-", |p| p.name.as_str())).collect();
     println!("bcknobs: {} -> udp 127.0.0.1:{port} node {node}; {} page(s): {}; buttons: {}", s.def, s.pages, names.join(" "), button_names(&s));
 
@@ -685,6 +706,9 @@ fn main() {
         // scsynth on its own has only the root group 0: make the default group 1
         send(osc::msg("/g_new", &[Arg::I(1), Arg::I(0), Arg::I(0)]));
         send(osc::msg("/s_new", &synth_args(&s, &s.def, node, 0, 1)));
+        send(master_new(&s));
+        // a bc_master left by an earlier run keeps its place: give it this run's level
+        send(osc::msg("/n_set", &[Arg::I(MASTER_NODE), Arg::S("gain"), Arg::F(level_gain(&s))]));
         println!("spawned {} as node {node}", s.def);
     }
 
@@ -817,6 +841,7 @@ fn main() {
                     last_spawn = Instant::now();
                     send(osc::msg("/g_new", &[Arg::I(1), Arg::I(0), Arg::I(0)]));
                     send(osc::msg("/s_new", &synth_args(&s, &s.def, node, 0, 1)));
+                    send(master_new(&s)); // fails harmlessly if it is still there
                     println!("synth node {node} missing: started {} again", s.def);
                 }
             }
@@ -859,6 +884,7 @@ fn main() {
                     if s.rec.is_some() { rec_stop(&send); }
                     if clock_running { outs.lock().unwrap().send(&[midiio::STOP]); }
                     send(osc::msg("/n_free", &[Arg::I(node)]));
+                    send(osc::msg("/n_free", &[Arg::I(MASTER_NODE)]));
                     if let Some(f) = fbuf.as_mut() { f.rect(0, 0, f.w, f.h, 0xFF000000); f.flush(); }
                     std::process::exit(0);
                 }
@@ -866,14 +892,14 @@ fn main() {
                     // the same press may arrive from two devices: one step per 40 ms
                     if last_vol.elapsed() >= Duration::from_millis(40) {
                         last_vol = Instant::now();
-                        let step = if code == input::KEY_VOLUMEUP { 0.05 } else { -0.05 };
-                        let v = ((s.get("sys_volume") + step) * 20.0).round() / 20.0;
-                        if let Some(p) = s.params.iter_mut().flatten().find(|p| p.name == "sys_volume") { p.value = v.clamp(0.0, 1.0); }
-                        apply_volume(s.get("sys_volume"));
+                        if s.hw_vol.is_none() { s.hw_vol = read_hw_volume(); }
+                        // 3 raw steps per press: about 21 steps from silent to full
+                        let raw = (s.hw_vol.unwrap_or(13) + if code == input::KEY_VOLUMEUP { -3 } else { 3 }).clamp(0, 63);
+                        s.hw_vol = Some(raw);
+                        apply_hw_volume(raw);
+                        println!("system volume {}", hw_percent(raw));
                         s.vol_shown = Some(Instant::now());
-                        sys_dirty = Some(Instant::now());
                         header_dirty = true;
-                        if let Some(k) = (0..16).find(|&k| s.param(k).is_some_and(|p| p.name == "sys_volume")) { cells_dirty[k] = true; }
                     }
                     continue;
                 }
@@ -1032,7 +1058,7 @@ fn main() {
                         if matches!(hint, Some(Hint::Scale) | Some(Hint::Step)) { cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
                         if name.starts_with("sys_") {
                             sys_dirty = Some(Instant::now());
-                            if name == "sys_volume" { apply_volume(s.get("sys_volume")); }
+                            if name == "sys_level" && spawn { send(osc::msg("/n_set", &[Arg::I(MASTER_NODE), Arg::S("gain"), Arg::F(level_gain(&s))])); }
                             if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); header_dirty = true; }
                             if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && clock_running { outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false; }
                         }

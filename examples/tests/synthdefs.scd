@@ -43,6 +43,14 @@ SynthDef(\bc_rec, { |buf = 900|
 	DiskOut.ar(buf, In.ar(0, 2));
 }).writeDefFile(dir);
 
+// Instrument level used by bcknobs (SYS VOLUME): scales the main output (bus 0-1) after
+// the patch, up to +12 dB, with a limiter so the boost cannot clip. At the tail of the
+// root group, before bc_rec (so recordings are what you hear).
+SynthDef(\bc_master, { |gain = 1|
+	var sig = In.ar(0, 2) * gain.lag(0.05);
+	ReplaceOut.ar(0, Limiter.ar(sig, 0.98, 0.005));
+}).writeDefFile(dir);
+
 
 ("wrote SynthDefs to " ++ dir).postln;
 0.exit;
