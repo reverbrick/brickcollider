@@ -9,7 +9,7 @@ SuperCollider (`scsynth`) does all the audio. A minimal Rust UI on the Brick wil
 |---|---|
 | 1. Hardware investigation | done: [docs/phase1-hardware.md](docs/phase1-hardware.md) |
 | 2. scsynth feasibility | done: native audio confirmed by ear: [docs/phase2-3-audio.md](docs/phase2-3-audio.md) |
-| 3. Audio proof | buffer sweep, load and governor tests done; 30-min stability run postponed |
+| 3. Audio proof | done: buffer sweep, load, governor, and a clean 30-min stability run (0 xruns) |
 | 4. Control UI (Rust, MIDI knobs → OSC) | in progress: knobs work by ear; 4x4 grid + buttons deployed, waiting for a device test; hot-reloaded patches work ([docs/phase4/](docs/phase4/README.md)) |
 
 ## How builds work

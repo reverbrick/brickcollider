@@ -41,7 +41,8 @@ start)
   P=${1:-256}; N=${2:-3}; R=${3:-48000}
   alive jackd && { echo "already running (bc stop first)"; exit 1; }
   if [ -n "$PERF" ]; then
-    [ -f "$RUN/governor.orig" ] || cat "$GOV" > "$RUN/governor.orig"
+    # never record "performance" as the original (a run that skipped bc stop left it on)
+    [ -f "$RUN/governor.orig" ] || { g=$(cat "$GOV"); [ "$g" = performance ] && g=schedutil; echo "$g" > "$RUN/governor.orig"; }
     set_gov performance; echo "cpu governor: performance (was $(cat "$RUN/governor.orig"); restored by bc stop)"
   fi
   echo 1 > /tmp/stay_awake   # NextUI convention: no auto-sleep while audio runs
