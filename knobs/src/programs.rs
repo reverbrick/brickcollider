@@ -1,16 +1,17 @@
-//! Patches and their sets: 16 patch slots, each a patch (SynthDef) with 16 stored
-//! sets of its values, in `<bundle>/programs/PP/`:
+//! Patches and their sets: every installed patch (SynthDef with a map) has 16 stored
+//! sets of its values, in `<bundle>/programs/<patch>/`:
 //!
 //! ```text
-//! programs/01/patch.txt   def bc_perf        (which patch this slot plays)
-//! programs/01/03.prog     def bc_perf        (set 3: values by name)
-//!                         filter 0.5
-//!                         p1 0.0524
-//!                         freeze 0
+//! programs/bc_perf/patch.txt   def bc_perf        (which set was used last)
+//!                              set 3
+//! programs/bc_perf/03.prog     def bc_perf        (set 3: values by name)
+//!                              filter 0.5
+//!                              p1 0.0524
+//! programs/last.txt            def bc_perf        (the patch to start with)
 //! ```
 //!
-//! Plain text, so they can be written or edited on the Mac too. Several slots may
-//! hold the same patch (two banks of 16 sets for bc_perf, say).
+//! Plain text, so they can be written or edited on the Mac too. There is no limit on
+//! the number of patches: the PATCHES list shows every installed one.
 use std::path::{Path, PathBuf};
 
 pub const COUNT: usize = 16;
@@ -18,8 +19,11 @@ pub const COUNT: usize = 16;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Program { pub def: String, pub values: Vec<(String, f32)> }
 
-pub fn slot_dir(dir: &Path, p: usize) -> PathBuf { dir.join(format!("{:02}", p + 1)) }
-pub fn path(dir: &Path, p: usize, n: usize) -> PathBuf { slot_dir(dir, p).join(format!("{:02}.prog", n + 1)) }
+/// A def name that is safe as a folder name.
+pub fn valid(def: &str) -> bool { !def.is_empty() && def.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') }
+
+pub fn patch_dir(dir: &Path, def: &str) -> PathBuf { dir.join(def) }
+pub fn path(dir: &Path, def: &str, n: usize) -> PathBuf { patch_dir(dir, def).join(format!("{:02}.prog", n + 1)) }
 
 pub fn parse(text: &str) -> Option<Program> {
     let mut def = None;
@@ -48,72 +52,79 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 
 fn read(path: &Path) -> Option<Program> { parse(&std::fs::read_to_string(path).ok()?) }
 
-/// Set n of patch slot p.
-pub fn load(dir: &Path, p: usize, n: usize) -> Option<Program> { read(&path(dir, p, n)) }
-pub fn save(dir: &Path, p: usize, n: usize, prog: &Program) -> std::io::Result<()> { write_atomic(&path(dir, p, n), &format(prog)) }
+/// Set n of patch `def`.
+pub fn load(dir: &Path, def: &str, n: usize) -> Option<Program> { if valid(def) { read(&path(dir, def, n)) } else { None } }
+pub fn save(dir: &Path, def: &str, n: usize, prog: &Program) -> std::io::Result<()> {
+    if !valid(def) { return Err(std::io::Error::other(format!("bad patch name {def:?}"))); }
+    write_atomic(&path(dir, def, n), &format(prog))
+}
 
-/// Which sets of patch slot p are stored.
-pub fn sets(dir: &Path, p: usize) -> Vec<bool> { (0..COUNT).map(|n| path(dir, p, n).exists()).collect() }
+/// Which sets of `def` are stored.
+pub fn sets(dir: &Path, def: &str) -> Vec<bool> { (0..COUNT).map(|n| valid(def) && path(dir, def, n).exists()).collect() }
 
-/// The patch (def name) of slot p.
-pub fn patch_def(dir: &Path, p: usize) -> Option<String> { read(&slot_dir(dir, p).join("patch.txt")).map(|p| p.def) }
-pub fn patches(dir: &Path) -> Vec<Option<String>> { (0..COUNT).map(|p| patch_def(dir, p)).collect() }
-
-/// The set last loaded or stored in slot p (kept in its patch.txt).
-pub fn last_set(dir: &Path, p: usize) -> Option<usize> {
-    let v = read(&slot_dir(dir, p).join("patch.txt"))?.values.into_iter().find(|(k, _)| k == "set")?.1;
+/// The set of `def` last loaded or stored (kept in its patch.txt).
+pub fn last_set(dir: &Path, def: &str) -> Option<usize> {
+    if !valid(def) { return None; }
+    let v = read(&patch_dir(dir, def).join("patch.txt"))?.values.into_iter().find(|(k, _)| k == "set")?.1;
     (v >= 1.0).then(|| v as usize - 1).filter(|&n| n < COUNT)
 }
-pub fn set_last(dir: &Path, p: usize, n: usize) -> std::io::Result<()> {
-    let Some(def) = patch_def(dir, p) else { return Ok(()) };
-    write_atomic(&slot_dir(dir, p).join("patch.txt"), &format(&Program { def, values: vec![("set".into(), (n + 1) as f32)] }))
+pub fn set_last(dir: &Path, def: &str, n: usize) -> std::io::Result<()> {
+    if !valid(def) { return Ok(()); }
+    write_atomic(&patch_dir(dir, def).join("patch.txt"), &format(&Program { def: def.into(), values: vec![("set".into(), (n + 1) as f32)] }))
 }
 
-/// The first slot holding `def`.
-pub fn find(dir: &Path, def: &str) -> Option<usize> { patches(dir).iter().position(|d| d.as_deref() == Some(def)) }
+/// The patch to start with (the one last loaded).
+pub fn last_patch(dir: &Path) -> Option<String> { read(&dir.join("last.txt")).map(|p| p.def).filter(|d| valid(d)) }
+pub fn set_last_patch(dir: &Path, def: &str) -> std::io::Result<()> {
+    write_atomic(&dir.join("last.txt"), &format(&Program { def: def.into(), values: vec![] }))
+}
 
-/// Put `def` in slot p. If the slot held another patch, its sets are moved to
-/// programs/trash/PP-<time>/ (not deleted).
-pub fn assign(dir: &Path, p: usize, def: &str) -> std::io::Result<()> {
-    if patch_def(dir, p).is_some_and(|d| d != def) && sets(dir, p).contains(&true) {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let trash = dir.join("trash");
-        std::fs::create_dir_all(&trash)?;
-        std::fs::rename(slot_dir(dir, p), trash.join(format!("{:02}-{secs}", p + 1)))?;
+fn secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// Put `prog` in the first free set of its patch; false if all 16 are taken.
+fn add_set(dir: &Path, prog: &Program) -> std::io::Result<bool> {
+    let Some(n) = sets(dir, &prog.def).iter().position(|&x| !x) else { return Ok(false) };
+    save(dir, &prog.def, n, prog)?;
+    Ok(true)
+}
+
+/// At start: move older layouts to folders by patch name. Nothing is deleted:
+/// - numbered slot folders (`programs/03/`, from when there were 16 patch slots) are
+///   renamed to their patch; a second slot of the same patch adds its sets to the free
+///   sets of the first, and what does not fit goes to `programs/trash/`;
+/// - the oldest flat `programs/NN.prog` files go into their patch's free sets
+///   (originals to `programs/old/`);
+/// - the slot to resume (`slot_patch` in system.txt) becomes last.txt.
+pub fn migrate(dir: &Path) -> std::io::Result<()> {
+    if !dir.exists() { return Ok(()); }
+    let slot_dir = |p: usize| dir.join(format!("{:02}", p + 1));
+    let resume = read(&dir.join("system.txt")).and_then(|p| p.values.iter().find(|(k, _)| k == "slot_patch").map(|(_, v)| *v as usize));
+    for p in 0..COUNT {
+        let sd = slot_dir(p);
+        let Some(def) = read(&sd.join("patch.txt")).map(|x| x.def).filter(|d| valid(d)) else { continue };
+        if resume == Some(p + 1) && !dir.join("last.txt").exists() { set_last_patch(dir, &def)?; }
+        let target = patch_dir(dir, &def);
+        if !target.exists() { std::fs::rename(&sd, &target)?; continue; }
+        let mut left = false;
+        for n in 0..COUNT {
+            let f = sd.join(format!("{:02}.prog", n + 1));
+            let Some(mut prog) = read(&f) else { continue };
+            prog.def = def.clone();
+            if add_set(dir, &prog)? { std::fs::remove_file(&f)?; } else { left = true; }
+        }
+        if left {
+            std::fs::create_dir_all(dir.join("trash"))?;
+            std::fs::rename(&sd, dir.join("trash").join(format!("{:02}-{}", p + 1, secs())))?;
+        } else {
+            std::fs::remove_dir_all(&sd)?; // only its patch.txt is left
+        }
     }
-    write_atomic(&slot_dir(dir, p).join("patch.txt"), &format(&Program { def: def.into(), values: vec![] }))
-}
-
-/// At start: on the first run (no slot has a patch), move old-style programs
-/// (programs/NN.prog, one list for all patches) into slots by patch (old files go to
-/// programs/old/). Then, every run, put each `available` patch that is in no slot yet
-/// into the next free slot, so newly installed patches show up on PATCHES.
-pub fn setup(dir: &Path, available: &[String]) -> std::io::Result<()> {
-    let mut order: Vec<String> = Vec::new();
-    if patches(dir).iter().any(|p| p.is_some()) { return add_new(dir, available); }
-    let mut count = [0usize; COUNT];
     for n in 0..COUNT {
         let old = dir.join(format!("{:02}.prog", n + 1));
-        let Some(prog) = read(&old) else { continue };
-        let slot = match order.iter().position(|d| *d == prog.def) {
-            Some(i) => i,
-            None if order.len() < COUNT => { order.push(prog.def.clone()); assign(dir, order.len() - 1, &prog.def)?; order.len() - 1 }
-            None => continue,
-        };
-        save(dir, slot, count[slot], &prog)?;
-        count[slot] += 1;
+        let Some(prog) = read(&old).filter(|p| valid(&p.def)) else { continue };
+        if !add_set(dir, &prog)? { continue; }
         std::fs::create_dir_all(dir.join("old"))?;
         std::fs::rename(&old, dir.join("old").join(format!("{:02}.prog", n + 1)))?;
-    }
-    add_new(dir, available)
-}
-
-fn add_new(dir: &Path, available: &[String]) -> std::io::Result<()> {
-    let slots = patches(dir);
-    let mut free = slots.iter().enumerate().filter(|(_, d)| d.is_none()).map(|(i, _)| i);
-    for def in available.iter().filter(|d| !slots.contains(&Some(d.to_string()))) {
-        let Some(p) = free.next() else { break };
-        assign(dir, p, def)?;
     }
     Ok(())
 }
@@ -126,31 +137,37 @@ mod tests {
         assert_eq!(parse(&format(&p)), Some(p));
         assert_eq!(parse("# no def\nfilter 0.5"), None);
         assert_eq!(parse("def x\nbad line here\n").map(|p| p.values.len()), Some(0));
+        assert!(valid("bc_perf") && !valid("../x") && !valid(""));
     }
-    #[test] fn slots_setup_and_assign() {
+    #[test] fn migrate_slots() {
         let dir = std::env::temp_dir().join(format!("bcprog-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let prog = |d: &str, v: f32| Program { def: d.into(), values: vec![("x".into(), v)] };
-        std::fs::write(dir.join("01.prog"), format(&prog("bc_perf", 0.1))).unwrap();
-        std::fs::write(dir.join("02.prog"), format(&prog("bc_drone", 0.2))).unwrap();
-        std::fs::write(dir.join("05.prog"), format(&prog("bc_perf", 0.5))).unwrap();
-        setup(&dir, &["bc_perf".into(), "bc_drift".into()]).unwrap();
-        let p = patches(&dir);
-        assert_eq!(p[..4], [Some("bc_perf".into()), Some("bc_drone".into()), Some("bc_drift".into()), None]);
-        assert_eq!(load(&dir, 0, 1), Some(prog("bc_perf", 0.5)));
-        assert_eq!(load(&dir, 1, 0), Some(prog("bc_drone", 0.2)));
-        assert!(dir.join("old/05.prog").exists() && !dir.join("05.prog").exists());
-        setup(&dir, &["bc_perf".into(), "bc_new".into()]).unwrap(); // a new patch: next free slot
-        assert_eq!(patch_def(&dir, 3).as_deref(), Some("bc_new"));
-        assert_eq!(patch_def(&dir, 4), None);
-        set_last(&dir, 0, 1).unwrap();
-        assert_eq!(last_set(&dir, 0), Some(1));
-        assert_eq!(find(&dir, "bc_drone"), Some(1));
-        assign(&dir, 0, "bc_drift").unwrap(); // other patch: its sets go to trash
-        assert_eq!(patch_def(&dir, 0).as_deref(), Some("bc_drift"));
-        assert_eq!(sets(&dir, 0), vec![false; COUNT]);
-        assert_eq!(std::fs::read_dir(dir.join("trash")).unwrap().count(), 1);
+        let put = |rel: &str, p: &Program| write_atomic(&dir.join(rel), &format(p)).unwrap();
+        // slot 01: bc_perf with sets 1-2; slot 02: bc_try; slot 04: bc_try again (set 1)
+        put("01/patch.txt", &Program { def: "bc_perf".into(), values: vec![("set".into(), 2.0)] });
+        put("01/01.prog", &prog("bc_perf", 0.1));
+        put("01/02.prog", &prog("bc_perf", 0.2));
+        put("02/patch.txt", &prog("bc_try", 0.0));
+        put("02/01.prog", &prog("bc_try", 0.3));
+        put("04/patch.txt", &prog("bc_try", 0.0));
+        put("04/01.prog", &prog("bc_try", 0.4));
+        put("07.prog", &prog("bc_drone", 0.7)); // oldest layout
+        put("system.txt", &Program { def: "system".into(), values: vec![("slot_patch".into(), 4.0)] });
+        migrate(&dir).unwrap();
+        assert_eq!(load(&dir, "bc_perf", 1), Some(prog("bc_perf", 0.2)));
+        assert_eq!(last_set(&dir, "bc_perf"), Some(1));
+        assert_eq!(load(&dir, "bc_try", 0), Some(prog("bc_try", 0.3)));
+        assert_eq!(load(&dir, "bc_try", 1), Some(prog("bc_try", 0.4))); // merged
+        assert_eq!(load(&dir, "bc_drone", 0), Some(prog("bc_drone", 0.7)));
+        assert!(!dir.join("01").exists() && !dir.join("04").exists() && dir.join("old/07.prog").exists());
+        assert_eq!(last_patch(&dir).as_deref(), Some("bc_try"));
+        migrate(&dir).unwrap(); // a second run changes nothing
+        assert_eq!(sets(&dir, "bc_try").iter().filter(|&&x| x).count(), 2);
+        save(&dir, "bc_new", 5, &prog("bc_new", 1.0)).unwrap();
+        set_last(&dir, "bc_new", 5).unwrap();
+        assert_eq!(last_set(&dir, "bc_new"), Some(5));
+        assert!(save(&dir, "../evil", 0, &prog("x", 0.0)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
