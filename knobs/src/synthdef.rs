@@ -45,9 +45,33 @@ pub enum Mode { Toggle, Hold, Trig }
 #[derive(Clone, PartialEq, Debug)]
 pub struct ButtonMap { pub n: usize, pub name: String, pub mode: Mode, pub default: f32 }
 
-/// How a knob's value is shown: plain number, step (REST / TIE / note), scale name.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hint { Value, Step, Scale }
+/// How a knob's value is shown. Map syntax after the control name:
+/// `:step` REST / TIE / note (a palette entry), `:scale` or `:tuning` the tuning name,
+/// `:slot` REST / TIE / a palette slot and its note (`3:D#3+16`), `:A/B/C` one of the
+/// names (the knob range split evenly), `:1..16` a whole number in that range.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hint { Value, Step, Scale, Slot, Enum(Vec<String>), Int(i32, i32) }
+
+impl Hint {
+    pub fn parse(h: &str) -> Hint {
+        match h {
+            "" => Hint::Value,
+            "step" => Hint::Step,
+            "scale" | "tuning" => Hint::Scale,
+            "slot" => Hint::Slot,
+            _ => {
+                if let Some((a, b)) = h.split_once("..") {
+                    if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) { return Hint::Int(a, b); }
+                }
+                if h.contains('/') { return Hint::Enum(h.split('/').map(str::to_string).collect()); }
+                eprintln!("map: unknown hint :{h}");
+                Hint::Value
+            }
+        }
+    }
+    /// Index into `n` choices, the knob range split evenly.
+    pub fn choice(v: f32, n: usize) -> usize { ((v * n as f32).floor().max(0.0) as usize).min(n.saturating_sub(1)) }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct KnobMap { pub name: String, pub default: f32, pub hint: Hint }
@@ -90,6 +114,11 @@ impl Music {
         let d = (norm * n as f32).floor().clamp(0.0, (n - 1) as f32) as i32;
         Some(t.period * (d / len) as f32 + t.steps[(d % len) as usize])
     }
+    /// `:slot` knob: None for REST / TIE, else palette slot 0..n-1.
+    pub fn slot_index(&self, v: f32, n: usize) -> Option<usize> {
+        if v < self.rest || v > self.tie || n == 0 { return None; }
+        Some(Hint::choice((v - self.rest) / (self.tie - self.rest), n))
+    }
     /// REST, TIE, or the nearest note with its cents offset: C4, E4-14 (MIDI 60 = C4).
     pub fn step_label(&self, v: f32, scale_v: f32) -> String {
         if v < self.rest { return "REST".into(); }
@@ -102,7 +131,8 @@ impl Music {
     }
 }
 
-pub struct Layout { pub knobs: Vec<Option<KnobMap>>, pub buttons: Vec<ButtonMap>, pub music: Music }
+/// `titles[page]`: the name from `@page NAME`, if any.
+pub struct Layout { pub knobs: Vec<Option<KnobMap>>, pub buttons: Vec<ButtonMap>, pub music: Music, pub titles: Vec<Option<String>> }
 
 pub fn layout(def: &Def, map: Option<&str>) -> Layout {
     let find = |n: &str| def.controls.iter().find(|(c, _)| c == n).cloned();
@@ -111,7 +141,7 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
     let mut music = Music::default();
     let mut scales = Vec::new();
     let text: String = map.unwrap_or("").lines().map(|l| l.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-    for line in text.lines().filter(|l| l.trim_start().starts_with('@')) {
+    for line in text.lines().filter(|l| l.trim_start().starts_with('@') && !l.trim_start().starts_with("@page")) {
         let w: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok());
         match w[0] {
@@ -134,8 +164,24 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
         }
     }
     if !scales.is_empty() { music.scales = scales; }
-    let tokens = text.lines().filter(|l| !l.trim_start().starts_with('@')).flat_map(|l| l.split_whitespace()).collect::<Vec<_>>();
-    for t in tokens {
+    // knob tokens in order; `@page NAME` starts a new page (padding the last one)
+    let mut titles: Vec<Option<String>> = Vec::new();
+    let mut tokens: Vec<&str> = Vec::new();
+    for l in text.lines() {
+        let l = l.trim_start();
+        if l.starts_with("@page") { tokens.push("@page"); tokens.push(l.split_whitespace().nth(1).unwrap_or("")); }
+        else if !l.starts_with('@') { tokens.extend(l.split_whitespace()); }
+    }
+    let mut it = tokens.into_iter();
+    while let Some(t) = it.next() {
+        if t == "@page" {
+            let title = it.next().unwrap_or("");
+            while knobs.len() % 16 != 0 { knobs.push(None); }
+            let page = knobs.len() / 16;
+            if titles.len() <= page { titles.resize(page + 1, None); }
+            if !title.is_empty() { titles[page] = Some(title.to_string()); }
+            continue;
+        }
         if let Some((key, rest)) = t.split_once('=') {
             let n = key.trim_start_matches(['b', 'B']).parse::<usize>().ok().filter(|n| (1..=4).contains(n));
             let (name, mode) = rest.split_once(':').unwrap_or((rest, "toggle"));
@@ -146,7 +192,7 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
             }
         } else {
             let (name, hint) = t.split_once(':').unwrap_or((t, ""));
-            let hint = match hint { "step" => Hint::Step, "scale" | "tuning" => Hint::Scale, _ => Hint::Value };
+            let hint = Hint::parse(hint);
             knobs.push(if name == "-" { None } else { find(name).map(|(name, default)| KnobMap { name, default, hint }) });
         }
     }
@@ -159,7 +205,7 @@ pub fn layout(def: &Def, map: Option<&str>) -> Layout {
             if let Some((name, default)) = find(name) { buttons.push(ButtonMap { n, name, mode: Mode::Toggle, default }); }
         }
     }
-    Layout { knobs, buttons, music }
+    Layout { knobs, buttons, music, titles }
 }
 
 pub fn load(dir: &Path, name: &str) -> Result<(Def, Layout), String> {
@@ -186,6 +232,42 @@ mod tests {
         assert_eq!(m.step_label(0.03 + 7.5 / 14.0 * 0.94, 0.75), "C4");
         assert_eq!(m.step_label(0.03 + 2.5 / 14.0 * 0.94, 0.75), "D#3");
         assert_eq!(m.step_label(0.9699, 0.75), "A#4"); // top degree 13
+    }
+    #[test] fn hints_and_pages() {
+        assert_eq!(Hint::parse("FWD/PING"), Hint::Enum(vec!["FWD".into(), "PING".into()]));
+        assert_eq!(Hint::parse("1..16"), Hint::Int(1, 16));
+        assert_eq!(Hint::parse("-2..2"), Hint::Int(-2, 2));
+        assert_eq!(Hint::parse("slot"), Hint::Slot);
+        assert_eq!(Hint::choice(0.0, 4), 0); assert_eq!(Hint::choice(0.33, 4), 1); assert_eq!(Hint::choice(1.0, 4), 3);
+        let def = Def { name: "x".into(), controls: vec![("a".into(), 0.0), ("b".into(), 0.0), ("c".into(), 0.0)] };
+        let l = layout(&def, Some("@page MAIN\na b\n@page SEQ\nc:slot\n@page\na"));
+        assert_eq!(l.knobs.len(), 33);
+        assert_eq!(l.knobs[16].as_ref().unwrap().hint, Hint::Slot);
+        assert_eq!(l.titles, vec![Some("MAIN".into()), Some("SEQ".into()), None]);
+        let m = Music::default();
+        assert_eq!(m.slot_index(0.0, 16), None); assert_eq!(m.slot_index(1.0, 16), None);
+        assert_eq!(m.slot_index(0.03 + 2.5 / 16.0 * 0.94, 16), Some(2));
+    }
+    /// The real bc_perf map: every name it lists must be a control of the def (checked in
+    /// CI against the compiled def); here: 8 named pages of 16, the hints it uses.
+    #[test] fn bc_perf_map_layout() {
+        let map = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../patches/bc_perf.map")).unwrap();
+        let names: Vec<String> = map.lines().filter(|l| !l.trim_start().starts_with(['@', '#']))
+            .flat_map(|l| l.split_whitespace()).filter(|t| !t.contains('=') && *t != "-")
+            .map(|t| t.split(':').next().unwrap().to_string()).collect();
+        let def = Def { name: "bc_perf".into(), controls: names.iter().map(|n| (n.clone(), 0.5)).collect() };
+        let l = layout(&def, Some(&map));
+        assert_eq!(l.knobs.len(), 128);
+        assert!(l.knobs.iter().all(|k| k.is_some()));
+        let t: Vec<&str> = l.titles.iter().map(|t| t.as_deref().unwrap_or("")).collect();
+        assert_eq!(t, ["MAIN", "PALETTE", "SEQUENCE", "RHYTHM", "INDEX", "MOTION", "SOUND", "MIX"]);
+        let hint = |n: &str| l.knobs.iter().flatten().find(|k| k.name == n).unwrap().hint.clone();
+        assert_eq!(hint("lead_shape"), Hint::Enum(["FWD", "PING", "ACC", "RAND"].map(String::from).to_vec()));
+        assert_eq!(hint("bass_div"), Hint::Enum(["1", "2", "3", "4", "6", "8"].map(String::from).to_vec()));
+        assert_eq!(hint("lead_octave"), Hint::Int(-2, 2));
+        assert_eq!(hint("s1"), Hint::Slot); assert_eq!(hint("p1"), Hint::Step); assert_eq!(hint("tuning"), Hint::Scale);
+        assert_eq!(l.music.scales.len(), 7);
+        assert_eq!(l.buttons.len(), 4);
     }
     #[test] fn tunings() {
         let def = Def { name: "x".into(), controls: vec![] };

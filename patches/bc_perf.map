@@ -1,5 +1,7 @@
-# bc_perf layout: six pages of 16 knobs (L1/R1 switch pages).
-# Pages 3-6 have one row per track: BASS, LEAD, BELL, PERC.
+# bc_perf layout: eight pages of 16 knobs (L1/R1 switch pages; @page names them).
+# Pages 4-8 have one row per track: BASS, LEAD, BELL, PERC.
+# Hints after a name: :A/B/C picks a label, :1..16 a whole number, :step a palette
+# note, :slot a palette slot, :tuning the tuning name.
 # name:step shows REST / TIE / the nearest note and cents; name:tuning the tuning name.
 # The @ lines define the palette decoding. bc_perf.scd reads them when compiling and
 # bcknobs reads them for the screen, so the notes shown are the notes played.
@@ -17,41 +19,61 @@
 @tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
 @tuning FREE
 
-# page 1 MAIN: the first row is the original bc_perf voice
+@page MAIN
+# the first row is the original bc_perf voice
 filter resonance delay feedback
 amp tempo tuning:tuning width
 density drift swing reverb
-detune sub glide fm
+detune sub glide fm:1/2/3.5/1.41/2.76
 
-# page 2 PALETTE: 16 notes the tracks call by index (framed: the lead's current slot)
+@page PALETTE
+# 16 pitches the tracks call by index (framed: the lead's current slot)
 p1:step p2:step p3:step p4:step
 p5:step p6:step p7:step p8:step
 p9:step p10:step p11:step p12:step
 p13:step p14:step p15:step p16:step
 
-# page 3 RHYTHM: euclidean HITS over LEN steps (1-16), ROT rotates, DIV = 1 2 3 4 6 8
-bass_hits bass_len bass_rot bass_div
-lead_hits lead_len lead_rot lead_div
-bell_hits bell_len bell_rot bell_div
-perc_hits perc_len perc_rot perc_div
+@page SEQUENCE
+# each step names a palette slot, or REST / TIE (framed: the lead's current step)
+s1:slot s2:slot s3:slot s4:slot
+s5:slot s6:slot s7:slot s8:slot
+s9:slot s10:slot s11:slot s12:slot
+s13:slot s14:slot s15:slot s16:slot
 
-# page 4 INDEX: SIZE slots from FROM, walked by STRIDE, reordered by PERM (0 = in order)
-bass_size bass_from bass_stride bass_perm
-lead_size lead_from lead_stride lead_perm
-bell_size bell_from bell_stride bell_perm
-perc_size perc_from perc_stride perc_perm
+@page RHYTHM
+# euclidean HITS over LEN steps, ROT rotates, DIV divides the 16th clock
+bass_hits bass_len:1..16 bass_rot:0..15 bass_div:1/2/3/4/6/8
+lead_hits lead_len:1..16 lead_rot:0..15 lead_div:1/2/3/4/6/8
+bell_hits bell_len:1..16 bell_rot:0..15 bell_div:1/2/3/4/6/8
+perc_hits perc_len:1..16 perc_rot:0..15 perc_div:1/2/3/4/6/8
 
-# page 5 MOTION: SHAPE 0 fwd / .33 ping-pong / .67 accumulate / 1 random,
-# PROB chance per hit, OCTAVE -2..+2, DRIFT chance of a new permutation per cycle
-bass_shape bass_prob bass_octave bass_drift
-lead_shape lead_prob lead_octave lead_drift
-bell_shape bell_prob bell_octave bell_drift
-perc_shape perc_prob perc_octave perc_drift
+@page INDEX
+# SIZE positions from FROM, walked by STRIDE, reordered by PERM (0 = in order)
+bass_size:1..16 bass_from:1..16 bass_stride:1..15 bass_perm:0..7
+lead_size:1..16 lead_from:1..16 lead_stride:1..15 lead_perm:0..7
+bell_size:1..16 bell_from:1..16 bell_stride:1..15 bell_perm:0..7
+perc_size:1..16 perc_from:1..16 perc_stride:1..15 perc_perm:0..7
 
-# page 6 SOUND (lead tone = filter envelope amount)
-bass_tone bass_decay bass_level bass_send
-lead_tone lead_decay lead_level lead_send
-bell_tone bell_decay bell_level bell_send
-perc_tone perc_decay perc_level perc_send
+@page MOTION
+# SHAPE of the walk, SRC = palette slots or sequence steps, PROB per hit,
+# DRIFT = chance of the next permutation per cycle
+bass_shape:FWD/PING/ACC/RAND bass_src:PAL/SEQ bass_prob bass_drift
+lead_shape:FWD/PING/ACC/RAND lead_src:PAL/SEQ lead_prob lead_drift
+bell_shape:FWD/PING/ACC/RAND bell_src:PAL/SEQ bell_prob bell_drift
+perc_shape:FWD/PING/ACC/RAND perc_src:PAL/SEQ perc_prob perc_drift
+
+@page SOUND
+# lead tone = filter envelope amount; HOLD = level a tie holds at (perc: snare snap,
+# RELEASE perc: hat length)
+bass_tone bass_decay bass_hold bass_release
+lead_tone lead_decay lead_hold lead_release
+bell_tone bell_decay bell_hold bell_release
+perc_tone perc_decay perc_hold perc_release
+
+@page MIX
+bass_level bass_send bass_octave:-2..2 bass_pan
+lead_level lead_send lead_octave:-2..2 lead_pan
+bell_level bell_send bell_octave:-2..2 bell_pan
+perc_level perc_send perc_octave:-2..2 perc_pan
 
 b1=play b2=freeze b3=t_mutate:trig b4=fill:hold
