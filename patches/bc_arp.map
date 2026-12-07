@@ -1,0 +1,53 @@
+# bc_arp layout: four pages (L1/R1 switch pages; @page names them).
+# Two arpeggio voices, A and B, read one palette of 16 pitches by index. Their
+# lengths, strides and clock divisions differ, so the two patterns phase and permute.
+# Hints: :step a palette pitch (REST = no note, TIE = the last note holds),
+# :tuning the tuning name, :A/B/C a choice, :1..16 a whole number.
+# The @ lines define the step decoding. bc_arp.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE and the voices' OCTAVE).
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A palette knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# ENV = filter envelope depth, DECAY = its fall; WAVE: hollow organ (left) to saws;
+# EVOLVE = chance per cycle that a voice moves one palette slot on
+amp tempo:60..180 tuning:tuning transpose:-12..12
+cutoff resonance env decay
+wave detune sub drive
+delay feedback reverb evolve
+
+@page PALETTE
+# 16 pitches the voices call by index (framed: voice A's current slot)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
+
+@page VOICES
+# rows 1-2 voice A, rows 3-4 voice B. LEN slots from FROM, walked by STRIDE,
+# one note every DIV 16ths; SHAPE of the walk; GATE = note length
+va_len:1..16 va_stride:1..15 va_from:1..16 va_div:1/2/3/4/6/8
+va_shape:FWD/REV/PING/RAND va_octave:-2..2 va_gate va_level
+vb_len:1..16 vb_stride:1..15 vb_from:1..16 vb_div:1/2/3/4/6/8
+vb_shape:FWD/REV/PING/RAND vb_octave:-2..2 vb_gate vb_level
+
+@page SPACE
+# LINK: B's index adds A's current slot (B follows A); ACCENT = the first note of
+# each cycle louder and brighter; DTIME = delay in 16ths (synced to the clock)
+va_pan vb_pan width swing
+link:OFF/ON accent glide release
+dtime:1/2/3/4/6/8 dtone rev_size low_cut
+
+b1=play b2=freeze b3=t_mutate:trig b4=fill:hold

@@ -1,0 +1,44 @@
+# bc_shepard layout: three pages (L1/R1 switch pages; @page names them).
+# Endless Shepard-Risset glissandi: LAYERS tones INTERVAL steps of the tuning apart,
+# gliding together under a bell-shaped loudness curve, so the sound rises or falls
+# for ever. Hints: :tuning the tuning name, :bi a value around zero (SPEED: left =
+# falling, right = rising), :1..13 a whole number, :exp:LO:HI the value in its unit.
+# The @tuning lines are the pitch tables; bc_shepard.scd reads them when compiling.
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# FREE (no values) glides in 100 cent steps and ignores STAIR.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# INTERVAL = steps of the tuning between layers (12 in JUST = octave); STAIR smooth
+# glissando .. stepwise Shepard scale; LAYER2 = a second set L2_STEPS steps higher,
+# DETUNE cents off; CENTER = pitch of the loudest point
+amp tuning:tuning speed:bi layers:2..10
+interval:1..13 center stair bright
+layer2 l2_steps:0..12 detune width
+cutoff resonance reverb fade:exp:0.5:30
+
+@page MOTION
+# slow random wobble of speed, centre, filter and brightness (amount, rate in Hz);
+# BELL narrow .. wide loudness curve, TILT leans it low .. high, DRIFT per-tone cents;
+# STOP_TIME = how long buttons 2 / 3 take, RUSH = button 4 (hold: faster)
+speed_mod speed_rate:exp:0.01:1 center_mod center_rate:exp:0.01:1
+filt_mod filt_rate:exp:0.01:1 bright_mod bright_rate:exp:0.01:1
+bell tilt:bi drift stop_time:exp:0.2:20
+rush_amt rush_time:exp:0.2:20
+
+@page SPACE
+# echo (SPACE = send), reverb room, DRIVE (soft saturation), LOW_CUT high-pass
+space delay_time:exp:0.05:1.5 delay_fb delay_tone
+rev_size rev_damp drive low_cut
+
+b1=play b2=reverse b3=stop b4=rush:hold

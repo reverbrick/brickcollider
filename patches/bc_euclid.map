@@ -1,0 +1,37 @@
+# bc_euclid layout: four pages (L1/R1 switch pages; @page names them).
+# Six synthesized drums, each with its own euclidean rhythm: HITS spread as evenly as
+# possible over LEN 16ths, rotated by ROT, each hit passing a PROB coin.
+# Pages 2-4 hold two drums each: rows 1-2 the first, rows 3-4 the second.
+# Hints: :A/B/C a choice, :0..16 a whole number.
+
+@page MAIN
+# ACCENT: a seventh euclidean pattern (ACC_HITS over ACC_LEN, ACC_ROT) makes the drums
+# it lands on louder and brighter by ACCENT; DENSITY scales every PROB; HUMAN = random
+# velocity; TUNE / LENGTH move every drum's pitch / decay; CRUSH = sample-rate grit
+amp tempo:60..180 swing drive
+acc_hits:0..16 acc_len:1..16 acc_rot:0..15 accent
+density human tune length
+crush reverb rev_size width
+
+@page KICK-SNARE
+# kick PUNCH = pitch sweep depth; snare SNAP = noise against body
+kick_hits:0..16 kick_len:1..16 kick_rot:0..15 kick_prob
+kick_tone kick_decay kick_level kick_punch
+snr_hits:0..16 snr_len:1..16 snr_rot:0..15 snr_prob
+snr_tone snr_decay snr_level snr_snap
+
+@page HATS
+# closed and open hat share one metallic source; the closed hat chokes the open one
+ch_hits:0..16 ch_len:1..16 ch_rot:0..15 ch_prob
+ch_tone ch_decay ch_level ch_pan
+oh_hits:0..16 oh_len:1..16 oh_rot:0..15 oh_prob
+oh_tone oh_decay oh_level oh_pan
+
+@page TOM-RIM
+# voice 5 is a pitched TOM or a CLAP; voice 6 a RIM / wood / metal hit (RIM_MODE)
+tom_hits:0..16 tom_len:1..16 tom_rot:0..15 tom_prob
+tom_tone tom_decay tom_level tom_type:TOM/CLAP
+rim_hits:0..16 rim_len:1..16 rim_rot:0..15 rim_prob
+rim_tone rim_decay rim_level rim_mode:RIM/WOOD/METAL
+
+b1=play b2=fill:hold b3=t_mutate:trig b4=drop:hold

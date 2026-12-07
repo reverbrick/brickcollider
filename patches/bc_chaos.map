@@ -1,0 +1,46 @@
+# bc_chaos layout: three pages (L1/R1 switch pages; @page names them).
+# Chaotic maps as the sound (SOURCE) and as the player: a Lorenz attractor moves the
+# pitch around CENTER (snapped to the tuning), a second one the filter and timbre, a
+# Henon map read on each clock step decides the strikes.
+# Hints: :step a pitch of the tuning (REST silences, TIE stops the pitch moving),
+# :tuning the tuning name, :A/B/C a choice, :0..24 a whole number.
+# The @ lines define the step decoding. bc_chaos.scd reads them when compiling and
+# bcknobs reads them for the screen.
+@root 36
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# RANGE = steps the pitch moves either way; SOURCE = the map heard, CHAOS its
+# parameter (periodic buzz .. noise), ITER = map steps per pitch period, MIX = sine
+# (left) to map (right); DENSITY = strike threshold, GATE_AMT 0 = drone, 1 = strikes
+amp tuning:tuning center:step range:0..24
+source:HENON/LATOO/FBSINE/STAND/CUSP chaos iter:1/2/3/4/8 mix
+tempo density gate_amt decay
+cutoff resonance echo reverb
+
+@page CHAOS
+# QUANT 0 = glide between steps, 1 = snapped; HOLD FREE = the pitch always moves,
+# HIT = sampled at strikes; MOD_CHAOS = Lorenz r (low: settles in one wing);
+# RHY_RATE / RHY_CHAOS = the rhythm map's speed and a; GATE_MODE: above or crossing
+quant smooth hold:FREE/HIT xmod
+mod_rate mod_chaos filt_mod timb_mod
+rhy_rate rhy_chaos gate_mode:LEVEL/CROSS div:1/2/3/4/6/8
+accent attack env_filt sub
+
+@page SPACE
+# TIMBRE = the sine's feedback, DRIVE = tanh before the filter; SUB (CHAOS page) =
+# a sine an octave below
+timbre drive echo_time echo_fb
+rev_size fade - -
+
+b1=play b2=freeze b3=t_kick:trig b4=calm:hold

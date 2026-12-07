@@ -1,0 +1,55 @@
+# bc_pad layout: four pages (L1/R1 switch pages; @page names them).
+# A chord pad: c1..c8 name the chords' roots (palette slots); PROG_LEN of them play in
+# turn, one every CHANGE seconds; each chord stacks SIZE palette tones SPREAD slots apart.
+# Hints: :step a pitch of the tuning (REST mutes that tone), :slot a palette slot (chord
+# step: REST = silence, TIE = the previous chord holds on), :tuning the tuning name,
+# :A/B/C a choice, :1..8 a whole number, :exp:LO:HI the value in seconds / Hz.
+# The @ lines define the step decoding. bc_pad.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE and VOICING; tones are stacked upwards by whole periods).
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A step knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# CHANGE = seconds per chord; SIZE tones SPREAD palette slots apart (2 = thirds);
+# VOICING moves tones by periods; DETUNE = the two saws of every voice; ATTACK /
+# RELEASE = how each chord fades in and the previous one out (seconds)
+amp tuning:tuning change:exp:2:60 prog_len:1..8
+size:1..6 spread:1..4 voicing:CLOSE/OPEN/DROP/WIDE detune
+attack:exp:0.1:20 release:exp:0.2:30 cutoff resonance
+chorus sub reverb fade:exp:0.5:30
+
+@page CHORDS
+# the progression: each step names the palette slot of a chord's root (framed: the
+# chord playing); TONE1..6 = the chance that each chord tone sounds (drawn per chord)
+c1:slot c2:slot c3:slot c4:slot
+c5:slot c6:slot c7:slot c8:slot
+tone1 tone2 tone3 tone4
+tone5 tone6 transpose:-12..12 glide:exp:0.01:5
+
+@page PALETTE
+# 16 pitches the chords are built from (framed: the current chord's root)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
+
+@page MOTION
+# slow random filter motion (FILT_MOD, FILT_RATE Hz), FILT_SWELL opens the filter at
+# each chord; DRIFT = voices wander a few cents; ensemble chorus speed and depth
+filt_mod filt_rate:exp:0.005:0.5 filt_swell width
+drift drift_rate:exp:0.02:1 chorus_rate:exp:0.05:2 chorus_depth
+rev_size rev_damp drive low_cut
+
+b1=play b2=hold b3=t_next:trig b4=t_jump:trig

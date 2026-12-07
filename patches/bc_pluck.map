@@ -1,0 +1,47 @@
+# bc_pluck layout: three pages (L1/R1 switch pages; @page names them).
+# Six plucked strings strum chords built from a palette of 16 pitches.
+# Hints: :step a palette pitch, :slot a palette slot (or REST / TIE), :tuning the
+# tuning name, :A/B/C a choice, :0..16 a whole number.
+# The @ lines define the step decoding. bc_pluck.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE).
+@root 45
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A palette knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# a strum on each euclidean hit (HITS over LEN 16ths, ROT, PROB); STRUM = time
+# between strings, DIR the order; DAMP = string damping, DECAY = ring time;
+# BRIGHT = pick brightness, BODY = body resonance, SPREAD = strings across the stereo
+amp tempo:60..180 tuning:tuning transpose:-12..12
+hits:0..16 len:1..16 rot:0..15 prob
+strum dir:UP/DOWN/ALT/RAND damp decay
+bright body spread reverb
+
+@page PALETTE
+# 16 pitches; a chord stacks palette slots (framed: the chord's root slot)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
+
+@page CHORDS
+# C1..C4 = the root slot of each chord (REST = silent, TIE = keep the last chord),
+# CHORDS of them in turn, BARS each; NOTES strings, STACK slots apart;
+# DENSITY = chance a string plays, EVOLVE drifts it per string at EVO_RATE
+c1:slot c2:slot c3:slot c4:slot
+chords:1..4 bars:1/2/4/8 notes:1..6 stack:1..4
+density evolve evo_rate human
+swing body_size rev_size low_cut
+
+b1=play b2=t_mutate:trig b3=ring:hold b4=t_next:trig

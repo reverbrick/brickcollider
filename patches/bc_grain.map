@@ -1,0 +1,51 @@
+# bc_grain layout: four pages (L1/R1 switch pages; @page names them).
+# A granular cloud: every grain picks a palette slot from a window of SIZE slots
+# starting at FROM; DRIFT moves that window slowly through the palette.
+# Hints: :step a pitch of the tuning (REST drops the grain, TIE repeats the previous
+# pitch), :tuning the tuning name, :A/B/C a choice, :1..16 a whole number,
+# :exp:LO:HI the value in its unit (grains per second, seconds, Hz).
+# The @ lines define the step decoding. bc_grain.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE, SCATTER and octave jumps).
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A step knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# DENSITY grains per second, LENGTH seconds; SIZE / FROM = the palette window,
+# DRIFT = how far it wanders; SHAPE soft swell .. pluck, FM = grain brightness
+amp tuning:tuning density:exp:1:80 length:exp:0.02:1.5
+size:1..16 from:1..16 drift drift_rate:exp:0.005:0.5
+scatter shape fm spread
+tone space reverb fade:exp:0.5:30
+
+@page PALETTE
+# 16 pitches the grains draw from (framed: the slot the cloud last played)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
+
+@page CLOUD
+# OCTAVES / OCT_CHANCE: grains jump up or down whole periods; JITTER regular .. random;
+# PAN_MOTION moves the cloud's centre; HOLD_LEN = loop length of button 2 (seconds)
+octaves:0..2 oct_chance fm_ratio:0.5/1/1.5/2/3/3.5 jitter
+len_rand fm_rand pan_center:bi pan_motion
+transpose:-12..12 hold_len:exp:0.25:8 swell_amt swell_time:exp:0.3:15
+
+@page SPACE
+# ping-pong echo (SPACE on MAIN = its send), then reverb; LOW_CUT high-passes the output
+delay_time:exp:0.05:1.5 delay_fb delay_tone low_cut
+rev_size rev_damp
+
+b1=play b2=freeze b3=t_shuffle:trig b4=swell:hold

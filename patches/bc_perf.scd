@@ -52,6 +52,12 @@ var scales = cfg.select { |d| (d[0] == "@scale") or: { d[0] == "@tuning" } }.col
 		if(v.size > 1) { [v.drop(-1), v.last] } { [[], 1200] }
 	}
 };
+// one table row per tuning: the cents of every step over all the periods (FREE: none),
+// so a voice decodes its pitch with one BufRd instead of a graph per tuning
+var rows = scales.collect { |sc| var l = sc[0].size; (l * octaves).collect { |d| (sc[1] * (d div: l)) + sc[0][d % l] } };
+var rowLen = rows.collect(_.size).maxItem.max(1);
+var table = rows.collect { |r| r ++ (0 ! (rowLen - r.size)) }.flat;
+var rowSizes = rows.collect(_.size);
 // default palette: steps of JUST (12 per octave) over three octaves; slots 1-5 = the old
 // arpeggio C Eb G Bb C, now in just intonation (6/5, 3/2, 9/5, 2/1)
 var justN = 12 * octaves;
@@ -92,6 +98,14 @@ var defaults = (
 		chord: 0.0, spread: 0.33, follow: 0.0, bdest: 0.2)
 );
 
+// the page knobs: palette, sequence, step B, gates, then every track's controls
+var keys = [\hits, \len, \rot, \div, \size, \from, \stride, \perm, \shape, \src, \prob, \drift,
+	\tone, \decay, \hold, \release, \level, \send, \octave, \pan, \chord, \spread, \follow, \bdest];
+var cNames = ["p", "s", "b", "g"].collect { |x| 16.collect { |i| (x ++ (i + 1)).asSymbol } }.flat
+	++ tracks.collect { |t| keys.collect { |k| (t ++ "_" ++ k).asSymbol } }.flat;
+var cInit = palInit ++ seqInit ++ (0.5 ! 16) ++ (gateInit ! 16)
+	++ tracks.collect { |t| keys.collect { |k| defaults[t][k] } }.flat;
+
 SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_mutate = 0,
 	filter = 0.5, resonance = 0.2, delay = 0.3, feedback = 0.4,
 	tempo = 0.545, tuning = 0.214, width = 0.7,
@@ -100,10 +114,11 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 	proc = 0.0, ptime = 0.2, pshape = 0.0, pdepth = 1.0,
 	ext = 0, t_clk = 0|
 
-	var pal = 16.collect { |i| ("p" ++ (i + 1)).asSymbol.kr(palInit[i]) };
-	var seq = 16.collect { |i| ("s" ++ (i + 1)).asSymbol.kr(seqInit[i]) };
-	var stepB = 16.collect { |i| ("b" ++ (i + 1)).asSymbol.kr(0.5) };
-	var gates = 16.collect { |i| ("g" ++ (i + 1)).asSymbol.kr(gateInit) };
+	// every page knob in one Control: one UGen with ~160 outputs instead of ~160 UGens
+	var cOut = Control.names(cNames).kr(cInit);
+	var cv = IdentityDictionary.newFrom([cNames, cOut].flop.flatten(1));
+	var pal = cOut.copyRange(0, 15), seq = cOut.copyRange(16, 31);
+	var stepB = cOut.copyRange(32, 47), gates = cOut.copyRange(48, 63);
 	var bpm = tempo.linlin(0, 1, 60, 170).lag(0.1);
 	var reset = 1 - play;                                     // play on: everything restarts
 	// clock: internal, or external 16ths (t_clk, sent by bcknobs from MIDI clock in)
@@ -126,21 +141,20 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 	var slots = Array.newClear(4);
 	var mix = Silent.ar ! 2, send = Silent.ar ! 2;
 	var wet, in, verb;
-	// palette value -> cents above the root in the current tuning
+	// palette value -> cents above the root in the current tuning (FREE: continuous)
+	var tuneBuf = LocalBuf.newFrom(table);
+	var nnK = Select.kr(sIdx, rowSizes);
 	var decode = { |v|
 		var norm = (v - restT) / (tieT - restT);
-		Select.kr(sIdx, scales.collect { |sc|
-			var steps = sc[0], period = sc[1], len = steps.size, nn = len * octaves;
-			var dd = (norm * nn).floor.clip(0, nn - 1);
-			if(len == 0) { norm * octaves * 1200 } { (period * (dd / len).floor) + Select.kr(dd % len, steps) }
-		})
+		var dd = (norm * nnK).floor.clip(0, (nnK - 1).max(0));
+		Select.kr(nnK < 1, [BufRd.kr(1, tuneBuf, (sIdx * rowLen) + dd, 0, 1), norm * octaves * 1200])
 	};
 
 	SendReply.kr(raw, '/clk', play);                          // bcknobs: MIDI clock out
 
 	tracks.do { |t, ti|
 		var d = defaults[t];
-		var ctl = { |key| (t ++ "_" ++ key).asSymbol.kr(d[key]) };
+		var ctl = { |key| cv[(t ++ "_" ++ key).asSymbol] };
 		var hits = ctl.(\hits), len = ctl.(\len), rot = ctl.(\rot), div = ctl.(\div);
 		var size = ctl.(\size), from = ctl.(\from), stride = ctl.(\stride), perm = ctl.(\perm);
 		var shape = ctl.(\shape), src = ctl.(\src), prob = ctl.(\prob), tdrift = ctl.(\drift);
@@ -231,12 +245,12 @@ SynthDef(\bc_perf, { |out = 0, amp = 0.2, play = 0, freeze = 0, fill = 0, t_muta
 		// CHORD: 1-3 voices, palette slots SPREAD apart
 		var nv = pick.(chord, 3) + 1;
 		var sp = 1 + (spread * 6).round;
-		var voices = 3.collect { |i|
+		var voices = if(t == \perc) { [0, 0] ! 3 } { 3.collect { |i|
 			var vv = Select.kr((slot + (i * sp)) % 16, pal);
 			var on = Latch.kr((i < nv) * (vv >= restT) * (vv <= tieT), trig);
 			var mm = root + (decode.(vv) / 100) + octs;
 			[Latch.kr(mm, trig * (vv >= restT) * (vv <= tieT)), on]
-		};
+		} };   // perc plays drums: no pitches
 		var vgain = nv.sqrt.reciprocal;
 		var sig;
 

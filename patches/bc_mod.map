@@ -1,0 +1,44 @@
+# bc_mod layout: three pages (L1/R1 switch pages; @page names them).
+# A west-coast voice: modulator -> carrier -> wavefolder -> low-pass gate, played by
+# a clocked random voltage source snapped to the current tuning.
+# Hints: :step a pitch of the tuning (REST silences, TIE stops the pitch changing),
+# :tuning the tuning name, :A/B/C a choice, :1..16 a whole number.
+# The @ lines define the step decoding. bc_mod.scd reads them when compiling and
+# bcknobs reads them for the screen.
+@root 36
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# RANGE = random steps either way of CENTER; MOD_RATIO = modulator / pitch (FREE =
+# MOD_HZ), INDEX = FM depth, TIMBRE = folds; PROB = chance per step,
+# LPG_MODE: what the strike opens (level, both, filter)
+amp tuning:tuning center:step range:0..24
+mod_ratio:0.25/0.5/1/1.5/2/3/4/1.41/2.76/FREE index timbre symmetry
+tempo prob decay lpg_mode:VCA/BOTH/LPF
+glide echo reverb drive
+
+@page SHAPE
+# MOD_SHAPE sine to saw-like, MOD_FINE +-1.5 semitones; ENV_INDEX / ENV_FOLD = the
+# strike also opens the index / the folder; OPEN = filter cutoff when the gate is closed
+mod_shape mod_fine mod_hz:exp:0.1:2000 attack
+env_index env_fold open res
+
+@page RANDOM
+# QUANT 1 = snapped to the tuning; SMOOTH slews the timbre voltage; LOOP = how many
+# values repeat while LOCK (button 2) is on; DIV = 16ths per step;
+# RV_INDEX / RV_FOLD = where the timbre voltage goes
+quant smooth loop:1..16 div:1/2/3/4/6/8
+rv_index rv_fold echo_time echo_fb
+rev_size fade
+
+b1=play b2=lock b3=t_ping:trig b4=hold:hold

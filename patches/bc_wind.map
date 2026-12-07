@@ -1,0 +1,51 @@
+# bc_wind layout: three pages (L1/R1 switch pages; @page names them).
+# A noise landscape: WIND, WAVES, RAIN, RUMBLE and a WHISTLE that sings pitches of the
+# tuning, all moved by one slow gust curve (GUSTS = how strong, GUST_RATE in Hz).
+# Hints: :step a pitch of the tuning (REST = that whistle voice rests a while),
+# :tuning the tuning name, :1..3 a whole number, :exp:LO:HI the value in seconds / Hz.
+# The @ lines define the step decoding. bc_wind.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes sung.
+@root 60
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A step knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# row 2 = the layer levels; WAVE_PERIOD seconds per wave; SING_TIME = how often a
+# whistle voice moves to another pitch (seconds), WHISTLE_Q breathy .. pure
+amp tuning:tuning gusts gust_rate:exp:0.02:1
+wind waves rain rumble
+whistle wave_period:exp:3:20 wind_tone width
+sing_time:exp:0.5:30 whistle_q reverb fade:exp:0.5:30
+
+@page LAYERS
+# one row per layer. WIND: Q rush .. howl, MOVE = how far gusts sweep the tone,
+# SPREAD = left / right difference, LOW = low cut. WAVES: TONE = brightness of the
+# break, SIZE = break over calm, RAND = period variation, FOAM = backwash hiss.
+# RAIN: DENS drops per second, SIZE small high .. big low drops, BED = hiss,
+# GUST = rain follows the gusts. RUMBLE: TONE, MOVE, THUNDER_RATE = how often by itself,
+# THUNDER_LEN = length of a roll
+wind_q wind_move wind_spread wind_low
+wave_tone wave_size wave_rand wave_foam
+rain_dens rain_size rain_bed rain_gust
+rumble_tone rumble_move thunder_rate thunder_len:exp:2:15
+
+@page WHISTLE
+# 8 pitches the whistle voices move between (framed: the pitch voice 1 sings);
+# PURITY mixes in a sine, WH_GUST = follows the gusts, GLIDE seconds, WH_MOVE = how
+# much each voice swells by itself
+w1:step w2:step w3:step w4:step
+w5:step w6:step w7:step w8:step
+voices:1..3 purity wh_gust glide:exp:0.02:4
+wh_spread wh_move rev_size rev_damp
+
+b1=play b2=t_thunder:trig b3=storm:hold b4=t_wave:trig

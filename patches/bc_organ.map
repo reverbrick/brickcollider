@@ -1,0 +1,54 @@
+# bc_organ layout: four pages (L1/R1 switch pages; @page names them).
+# An additive organ, four voices pulsing at their own rates through one palette in
+# the current tuning, called in a slowly permuting order; rotary speaker and room.
+# Hints: :step a pitch of the tuning (REST = a silent pulse, TIE = the note holds),
+# :tuning the tuning name, :A/B/C a choice, :1..8 a whole number.
+# The @ lines define the step decoding. bc_organ.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played.
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# PERC = decaying 2 2/3' + 4' accent; ROTOR = rotary depth, SLOW_RATE / FAST_RATE =
+# its two speeds (button 2); DENSITY = chance a pulse plays, DRIFT = chance the order
+# moves on at the end of each cycle
+amp tuning:tuning transpose:-12..12 tempo
+click perc perc_decay drive
+rotor slow_rate fast_rate reverb
+attack release density drift
+
+@page DRAWBARS
+# footages 16' 8' 5 1/3' 4' / 2 2/3' 2' 1 3/5' 1 1/3'; PARTIALS TUNED = every partial
+# moved to the nearest step of the tuning
+bar_16 bar_8 bar_5 bar_4
+bar_3 bar_2 bar_1_6 bar_1_3
+partials:HARM/TUNED tone width rev_size
+fade
+
+@page PALETTE
+# eight pitches (framed: the slot voice 1 plays); the walk takes SIZE slots by
+# STRIDE in order PERM (0 = in order); OCT per voice
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+size:1..8 stride:1..7 perm:0..7 -
+v1_oct:-1..1 v2_oct:-1..1 v3_oct:-1..1 v4_oct:-1..1
+
+@page VOICES
+# one row per voice: DIV = pulse every 1..16 16ths, GATE = note length (1 = legato),
+# OFFS = start this many places along the walk, LEVEL
+v1_div:1/2/3/4/6/8/12/16 v1_gate v1_offs:0..7 v1_level
+v2_div:1/2/3/4/6/8/12/16 v2_gate v2_offs:0..7 v2_level
+v3_div:1/2/3/4/6/8/12/16 v3_gate v3_offs:0..7 v3_level
+v4_div:1/2/3/4/6/8/12/16 v4_gate v4_offs:0..7 v4_level
+
+b1=play b2=fast b3=t_mutate:trig b4=hold:hold

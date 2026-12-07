@@ -1,0 +1,54 @@
+# bc_acid layout: four pages (L1/R1 switch pages; @page names them).
+# A monophonic resonant bass line: 16 sequence steps name palette slots (or REST /
+# TIE), each step can carry an accent and a slide.
+# Hints: :step a palette pitch, :slot a palette slot (or REST / TIE), :tuning the
+# tuning name, :A/B/C a choice, :1..16 a whole number.
+# The @ lines define the step decoding. bc_acid.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played
+# (before TRANSPOSE and a mutate's octave jumps).
+@root 36
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+# A palette knob picks a step of the current tuning; FREE (no values) is continuous.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# ENV = filter envelope depth, DECAY = its fall; ACCENT = how hard accented steps hit
+# (accents in a row stack up); WAVE saw / square; SLIDE = glide time; GATE = note
+# length; DELAY = send and feedback of the synced echo
+amp tempo:60..180 tuning:tuning transpose:-12..12
+cutoff resonance env decay
+accent drive wave:SAW/SQR slide
+length:1..16 gate delay reverb
+
+@page PALETTE
+# 16 pitches the steps call by slot (framed: the slot playing)
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+p9:step p10:step p11:step p12:step
+p13:step p14:step p15:step p16:step
+
+@page SEQUENCE
+# each step names a palette slot, or REST / TIE (framed: the step playing)
+s1:slot s2:slot s3:slot s4:slot
+s5:slot s6:slot s7:slot s8:slot
+s9:slot s10:slot s11:slot s12:slot
+s13:slot s14:slot s15:slot s16:slot
+
+@page STEPS
+# per step: ACC = accent, SLD = slide into the next step (no new attack, the pitch
+# glides), A+S = both
+m1:-/ACC/SLD/A+S m2:-/ACC/SLD/A+S m3:-/ACC/SLD/A+S m4:-/ACC/SLD/A+S
+m5:-/ACC/SLD/A+S m6:-/ACC/SLD/A+S m7:-/ACC/SLD/A+S m8:-/ACC/SLD/A+S
+m9:-/ACC/SLD/A+S m10:-/ACC/SLD/A+S m11:-/ACC/SLD/A+S m12:-/ACC/SLD/A+S
+m13:-/ACC/SLD/A+S m14:-/ACC/SLD/A+S m15:-/ACC/SLD/A+S m16:-/ACC/SLD/A+S
+
+b1=play b2=freeze b3=t_mutate:trig b4=throw:hold

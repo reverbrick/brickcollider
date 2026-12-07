@@ -84,12 +84,13 @@ pub fn assign(dir: &Path, p: usize, def: &str) -> std::io::Result<()> {
     write_atomic(&slot_dir(dir, p).join("patch.txt"), &format(&Program { def: def.into(), values: vec![] }))
 }
 
-/// First run: when no slot has a patch, move old-style programs (programs/NN.prog,
-/// one list for all patches) into slots by patch (old files go to programs/old/),
-/// then put every `available` patch not placed yet in the next free slot.
+/// At start: on the first run (no slot has a patch), move old-style programs
+/// (programs/NN.prog, one list for all patches) into slots by patch (old files go to
+/// programs/old/). Then, every run, put each `available` patch that is in no slot yet
+/// into the next free slot, so newly installed patches show up on PATCHES.
 pub fn setup(dir: &Path, available: &[String]) -> std::io::Result<()> {
-    if patches(dir).iter().any(|p| p.is_some()) { return Ok(()); }
     let mut order: Vec<String> = Vec::new();
+    if patches(dir).iter().any(|p| p.is_some()) { return add_new(dir, available); }
     let mut count = [0usize; COUNT];
     for n in 0..COUNT {
         let old = dir.join(format!("{:02}.prog", n + 1));
@@ -104,9 +105,15 @@ pub fn setup(dir: &Path, available: &[String]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir.join("old"))?;
         std::fs::rename(&old, dir.join("old").join(format!("{:02}.prog", n + 1)))?;
     }
-    for def in available {
-        if order.len() >= COUNT { break; }
-        if !order.contains(def) { order.push(def.clone()); assign(dir, order.len() - 1, def)?; }
+    add_new(dir, available)
+}
+
+fn add_new(dir: &Path, available: &[String]) -> std::io::Result<()> {
+    let slots = patches(dir);
+    let mut free = slots.iter().enumerate().filter(|(_, d)| d.is_none()).map(|(i, _)| i);
+    for def in available.iter().filter(|d| !slots.contains(&Some(d.to_string()))) {
+        let Some(p) = free.next() else { break };
+        assign(dir, p, def)?;
     }
     Ok(())
 }
@@ -134,8 +141,9 @@ mod tests {
         assert_eq!(load(&dir, 0, 1), Some(prog("bc_perf", 0.5)));
         assert_eq!(load(&dir, 1, 0), Some(prog("bc_drone", 0.2)));
         assert!(dir.join("old/05.prog").exists() && !dir.join("05.prog").exists());
-        setup(&dir, &["bc_new".into()]).unwrap(); // only on first run
-        assert_eq!(patch_def(&dir, 3), None);
+        setup(&dir, &["bc_perf".into(), "bc_new".into()]).unwrap(); // a new patch: next free slot
+        assert_eq!(patch_def(&dir, 3).as_deref(), Some("bc_new"));
+        assert_eq!(patch_def(&dir, 4), None);
         set_last(&dir, 0, 1).unwrap();
         assert_eq!(last_set(&dir, 0), Some(1));
         assert_eq!(find(&dir, "bc_drone"), Some(1));

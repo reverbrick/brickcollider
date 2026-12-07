@@ -1,0 +1,53 @@
+# bc_fm layout: four pages (L1/R1 switch pages; @page names them).
+# A four-operator FM voice, three voices: a slow melody or a drone chord from an
+# eight-note palette in the current tuning.
+# Hints: :step a pitch of the tuning (REST silences, TIE holds), :tuning the tuning
+# name, :A/B/C a choice, :1..8 a whole number.
+# The @ lines define the step decoding. bc_fm.scd reads them when compiling and
+# bcknobs reads them for the screen, so the notes shown are the notes played.
+@root 48
+@octaves 3
+@rest 0.03
+@tie 0.97
+# Tunings: ratios (6/5) or cents; the last value is the period the table repeats at.
+@tuning 12TET 0 100 200 300 400 500 600 700 800 900 1000 1100 1200
+@tuning JUST 1/1 16/15 9/8 6/5 5/4 4/3 45/32 3/2 8/5 5/3 9/5 15/8 2/1
+@tuning HARM 1/1 9/8 5/4 11/8 3/2 13/8 7/4 15/8 2/1
+@tuning SLENDRO 0 240 480 720 960 1200
+@tuning PELOG 0 120 270 540 670 785 950 1200
+@tuning BP 0 146.3 292.6 438.9 585.2 731.5 877.8 1024.1 1170.4 1316.7 1463 1609.3 1755.6 3/1
+@tuning FREE
+
+@page MAIN
+# ALGO: STACK 4>3>2>1, BRANCH 4+3>2>1, FORK 4>3>1 2>1, PAIRS 4>3 2>1, SHARE 4>3 2 1,
+# CHAIN 4>3>2 + 1, ORGAN 4>3 + 1 2, ADD; INDEX = all modulation, TONE = low-pass,
+# AUTO = a change every 64 .. 4 s (button 3 = a change now), IMOD = index wander
+amp tuning:tuning transpose:-12..12 mode:DRONE/MELODY
+algo:STACK/BRANCH/FORK/PAIRS/SHARE/CHAIN/ORGAN/ADD index feedback tone
+tempo density glide auto:OFF/64S/32S/16S/8S/4S
+echo reverb width imod
+
+@page OPS
+# one row per operator: RATIO, LEVEL (carrier: loudness, modulator: index),
+# ATTACK and DECAY of its envelope
+op1_ratio:0.5/1/1.5/2/2.5/3/3.5/4/5/6/7/8/1.41/2.76 op1_level op1_att op1_dec
+op2_ratio:0.5/1/1.5/2/2.5/3/3.5/4/5/6/7/8/1.41/2.76 op2_level op2_att op2_dec
+op3_ratio:0.5/1/1.5/2/2.5/3/3.5/4/5/6/7/8/1.41/2.76 op3_level op3_att op3_dec
+op4_ratio:0.5/1/1.5/2/2.5/3/3.5/4/5/6/7/8/1.41/2.76 op4_level op4_att op4_dec
+
+@page PALETTE
+# eight pitches (framed: the slot playing); the walk takes SIZE slots by STRIDE in
+# order PERM (0 = in order), DRIFT = chance of the next order per cycle;
+# DIV = 16ths per step, GATE = note length in steps
+p1:step p2:step p3:step p4:step
+p5:step p6:step p7:step p8:step
+size:1..8 stride:1..7 perm:0..7 drift
+div:1/2/3/4/6/8 gate sustain release
+
+@page MOTION
+# RWALK: each change moves one ratio up to 0..3 places from its knob, RGLIDE = how
+# slowly the ratios move; MOD_RATE = speed of IMOD
+voices:1/2/3 rwalk:0..3 mod_rate rglide
+echo_time echo_fb rev_size fade
+
+b1=play b2=freeze b3=t_mutate:trig b4=bright:hold
