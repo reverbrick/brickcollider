@@ -10,8 +10,62 @@ on:
   workflow_dispatch:
 
 jobs:
+  # sclang without Qt, for compiling patches on the Brick (Debian's sclang needs Qt5 +
+  # QtWebEngine). Same version as the bundled scsynth. Installed under the bundle's
+  # path on the device, so it finds its class library there with no config.
+  # Cached: rebuilt only when the key changes.
+  sclang:
+    runs-on: ubuntu-24.04-arm
+    container: debian:bullseye
+    steps:
+      - name: Debian 11 archive sources (bullseye is EOL)
+        run: |
+          printf '%s\n' \
+            'deb http://archive.debian.org/debian bullseye main' \
+            'deb http://archive.debian.org/debian bullseye-updates main' \
+            'deb http://archive.debian.org/debian-security bullseye-security main' \
+            > /etc/apt/sources.list
+          rm -f /etc/apt/sources.list.d/*
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git zstd
+
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: sclang-out
+          key: sclang-3.11.2-headless-v1
+
+      - name: Build sclang 3.11.2 (no Qt, no readline)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libsndfile1-dev libasound2-dev libudev-dev \
+            libfftw3-dev libjack-jackd2-dev
+          git clone --depth 1 -b Version-3.11.2 --recurse-submodules --shallow-submodules \
+            https://github.com/supercollider/supercollider.git sc
+          cmake -S sc -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/mnt/SDCARD/BrickCollider/sclang \
+            -DSC_QT=OFF -DSC_IDE=OFF -DNO_X11=ON -DSUPERNOVA=OFF -DSCLANG_SERVER=OFF \
+            -DSC_ABLETON_LINK=OFF -DINSTALL_HELP=OFF -DENABLE_TESTSUITE=OFF \
+            -DSC_EL=OFF -DSC_VIM=OFF -DSC_ED=OFF -DNO_AVAHI=ON
+          cmake --build build --target sclang -j"$(nproc)"
+          mkdir -p sclang-out/bin sclang-out/share/SuperCollider
+          cp build/lang/sclang sclang-out/bin/
+          strip sclang-out/bin/sclang
+          cp -r sc/SCClassLibrary sclang-out/share/SuperCollider/
+          # as a non-Qt install does: no GUI or Ableton Link classes
+          find sclang-out/share/SuperCollider/SCClassLibrary -type d \( -name GUI -o -name Ableton \) -prune -exec rm -rf {} +
+          du -sh sclang-out/bin/sclang sclang-out/share
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sclang
+          path: sclang-out/
+          retention-days: 30
   # Phase 2, route A: Debian 11 scsynth + jackd2, bundled for the Brick's SD card
   bundle-debian:
+    needs: sclang
     runs-on: ubuntu-24.04-arm
     container: debian:bullseye
     steps:
@@ -31,6 +85,11 @@ jobs:
             supercollider-server jackd2
 
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sclang
+          path: sclang-out
 
       - name: Bundle
         run: bash scripts/bundle-debian.sh out/BrickCollider

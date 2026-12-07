@@ -4,9 +4,10 @@
 #   scripts/bundle-debian.sh <outdir>      e.g. out/BrickCollider
 #
 # Layout written (SD card is exFAT: no symlinks, so libs are copied under their soname):
-#   bin/   scsynth jackd oscsend bcknobs (CI step)        lib/   bundled shared libs
+#   bin/   scsynth jackd oscsend sclang bcknobs (CI step)        lib/   bundled shared libs
 #   plugins/  scsynth UGen plugins      jack/  jackd ALSA driver
 #   synthdefs/  bc_sine.scsyndef        bc     on-device control script
+#   sclang/share/SuperCollider/SCClassLibrary  (sclang's class library)
 set -euo pipefail
 OUT=${1:?usage: bundle-debian.sh <outdir>}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,6 +24,12 @@ python3 "$ROOT/tools/mksynthdef.py" "$OUT/synthdefs"
 cp "$ROOT/device/bc" "$OUT/bc"
 cp "$ROOT"/patches/*.map "$OUT/synthdefs/"   # knob/button layouts
 cp -r "$ROOT/device/BrickCollider.pak" "$OUT/"               # NextUI Tools pak (deploy.sh installs it)
+# Headless sclang (CI job "sclang"), for compiling patches on the Brick. It was built
+# for /mnt/SDCARD/BrickCollider/sclang and looks for its class library there.
+if [ -x "$ROOT/sclang-out/bin/sclang" ]; then
+  cp "$ROOT/sclang-out/bin/sclang" "$OUT/bin/"
+  mkdir -p "$OUT/sclang"; cp -r "$ROOT/sclang-out/share" "$OUT/sclang/"
+fi
 
 # Libraries the Brick already has (and must use: glibc family, C++ runtime,
 # ALSA so the system asound.conf applies, udev to match the running udevd).
