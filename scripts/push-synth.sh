@@ -21,8 +21,13 @@ case "$SRC" in
     start=$(adb shell "wc -l < $LOG 2>/dev/null || echo 0" | tr -d '\r ')
     adb shell "touch '$B/patches/$name.scd'; mkdir -p /tmp/brickcollider; echo '$PATCH' > /tmp/brickcollider/patch"
     echo "pushed $name.scd$( [ -f "$map" ] && echo " + $name.map" ); compiling on the Brick..."
-    for _ in $(seq 140); do  # up to ~70 s
+    adb shell pidof bcknobs >/dev/null || { echo "BrickCollider is not running: it compiles when next started and the patch is loaded" >&2; exit 1; }
+    for i in $(seq 140); do  # up to ~70 s
       out=$(adb shell "tail -n +$((start + 1)) $LOG 2>/dev/null" | tr -d '\r')
+      # bcknobs checks sources every 0.3 s: no "compiling" after ~3 s = nothing changed
+      if [ "$i" -ge 6 ] && ! echo "$out" | grep -qE "^compil(ing|ed) $name|^compile $name failed"; then
+        echo "nothing changed: $name is already compiled from this source${PATCH:+ (playing $PATCH)}"; exit 0
+      fi
       if echo "$out" | grep -qE "^compiled $name |^compile $name failed"; then
         echo "$out" | grep -E "^compiled $name |^compile $name failed" | cut -c1-300
         echo "$out" | grep -q "^compile $name failed" && exit 1
