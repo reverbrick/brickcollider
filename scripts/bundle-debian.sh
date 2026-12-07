@@ -26,8 +26,9 @@ cp "$ROOT"/patches/*.map "$OUT/synthdefs/"   # knob/button layouts
 cp -r "$ROOT/device/BrickCollider.pak" "$OUT/"               # NextUI Tools pak (deploy.sh installs it)
 # Headless sclang (CI job "sclang"), for compiling patches on the Brick. It was built
 # for /mnt/SDCARD/BrickCollider/sclang and looks for its class library there.
-if [ -x "$ROOT/sclang-out/bin/sclang" ]; then
-  cp "$ROOT/sclang-out/bin/sclang" "$OUT/bin/"
+# (-f, not -x: CI artifacts lose the executable bit)
+if [ -f "$ROOT/sclang-out/bin/sclang" ]; then
+  cp "$ROOT/sclang-out/bin/sclang" "$OUT/bin/"; chmod +x "$OUT/bin/sclang"
   mkdir -p "$OUT/sclang"; cp -r "$ROOT/sclang-out/share" "$OUT/sclang/"
 fi
 
