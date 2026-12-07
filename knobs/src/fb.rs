@@ -1,10 +1,13 @@
-//! Linux framebuffer drawing: an in-memory frame, flushed (dirty rows only) to
+//! Linux framebuffer drawing: an in-memory frame, flushed (dirty rectangles only) to
 //! the page /dev/fb0 is currently panned to. 32 bpp, 0xAARRGGBB.
+//! Writes to /dev/fb0 compete with the audio threads for memory bandwidth on the
+//! Brick (a full 3 MB frame at 30 fps causes xruns), so flushes write only what
+//! changed and pause briefly between large chunks.
 use crate::font;
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 
-pub struct Fb { file: File, pub w: usize, pub h: usize, stride: usize, px: Vec<u32>, dirty: Option<(usize, usize)> }
+pub struct Fb { file: File, pub w: usize, pub h: usize, stride: usize, px: Vec<u32>, dirty: Vec<(usize, usize, usize, usize)> }
 
 fn sysfs(name: &str) -> String { std::fs::read_to_string(format!("/sys/class/graphics/fb0/{name}")).unwrap_or_default() }
 
@@ -21,18 +24,27 @@ impl Fb {
         let (w, h) = dims.unwrap_or((1024, 768));
         let stride = sysfs("stride").trim().parse().unwrap_or(w * 4);
         if sysfs("bits_per_pixel").trim() != "32" { eprintln!("warning: framebuffer is not 32 bpp"); }
-        Ok(Fb { file, w, h, stride, px: vec![0xFF000000; w * h], dirty: Some((0, h)) })
+        Ok(Fb { file, w, h, stride, px: vec![0xFF000000; w * h], dirty: vec![(0, 0, w, h)] })
     }
 
-    fn mark(&mut self, y0: usize, y1: usize) {
-        self.dirty = Some(match self.dirty { Some((a, b)) => (a.min(y0), b.max(y1)), None => (y0, y1) });
+    /// Add a dirty rectangle (x0, y0, x1, y1), merged with one it touches.
+    fn mark(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        let touches = |r: &(usize, usize, usize, usize)| x0 <= r.2 && r.0 <= x1 && y0 <= r.3 && r.1 <= y1;
+        if let Some(r) = self.dirty.iter_mut().find(|r| touches(r)) {
+            *r = (r.0.min(x0), r.1.min(y0), r.2.max(x1), r.3.max(y1));
+        } else if self.dirty.len() >= 24 {
+            let r = &mut self.dirty[0];
+            *r = (r.0.min(x0), r.1.min(y0), r.2.max(x1), r.3.max(y1));
+        } else {
+            self.dirty.push((x0, y0, x1, y1));
+        }
     }
 
     pub fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
         if x >= x1 || y >= y1 { return; }
         for row in y..y1 { self.px[row * self.w + x..row * self.w + x1].fill(c); }
-        self.mark(y, y1);
+        self.mark(x, y, x1, y1);
     }
 
     /// Draw text; returns the width used. Advance is 6*scale per character.
@@ -50,14 +62,16 @@ impl Fb {
     }
 
     pub fn flush(&mut self) {
-        let Some((y0, y1)) = self.dirty.take() else { return };
+        if self.dirty.is_empty() { return; }
         let pan_y: usize = sysfs("pan").trim().split(',').nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
         let bytes = |rows: &[u32]| unsafe { std::slice::from_raw_parts(rows.as_ptr() as *const u8, rows.len() * 4) };
-        if self.stride == self.w * 4 {
-            let _ = self.file.write_all_at(bytes(&self.px[y0 * self.w..y1 * self.w]), ((pan_y + y0) * self.stride) as u64);
-        } else {
+        let mut since_pause = 0usize;
+        for (x0, y0, x1, y1) in std::mem::take(&mut self.dirty) {
             for row in y0..y1 {
-                let _ = self.file.write_all_at(bytes(&self.px[row * self.w..(row + 1) * self.w]), ((pan_y + row) * self.stride) as u64);
+                let seg = &self.px[row * self.w + x0..row * self.w + x1];
+                let _ = self.file.write_all_at(bytes(seg), ((pan_y + row) * self.stride + x0 * 4) as u64);
+                since_pause += seg.len() * 4;
+                if since_pause >= 128 * 1024 { std::thread::sleep(std::time::Duration::from_millis(1)); since_pause = 0; }
             }
         }
     }

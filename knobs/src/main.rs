@@ -359,7 +359,7 @@ fn draw_header(fb: &mut fb::Fb, s: &State, now: Instant) {
     for b in &s.buttons {
         let label: String = b.map.name.trim_start_matches("t_").chars().take(6).collect();
         let col = if !b.on { DIM } else if b.map.name == "play" { GREEN } else { CYAN };
-        fb.text(232 + (b.map.n - 1) * 150, 14, 3, col, &format!("{} {label}", b.map.n));
+        fb.text(232 + (b.map.n - 1) * 130, 18, 2, col, &format!("{} {label}", b.map.n));
     }
     draw_status(fb, s, now);
 }
@@ -854,7 +854,6 @@ fn main() {
                             if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); header_dirty = true; }
                             if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && clock_running { outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false; }
                         }
-                        if name.starts_with("mod") { cells_dirty = [true; 16]; }
                     }
                 }
                 midi::Ev::Button(cc, down) => {
@@ -941,8 +940,10 @@ fn main() {
                 if s.rec.is_some() && now.duration_since(last_status) >= Duration::from_secs(1) { header_dirty = true; last_status = now; }
                 if header_dirty || cells_dirty.contains(&true) {
                     if header_dirty { draw_header(f, &s, now); header_dirty = false; }
-                    for k in 0..16 {
-                        if !cells_dirty[k] { continue; }
+                    // at most 4 cells a frame: a page change is drawn over ~130 ms
+                    // instead of one 3 MB burst (see fb.rs)
+                    let next: Vec<usize> = (0..16).filter(|&k| cells_dirty[k]).take(4).collect();
+                    for k in next {
                         match &s.view { Some(v) => draw_prog_cell(f, &s, v, k), None => draw_cell(f, &s, k) }
                         cells_dirty[k] = false;
                     }
