@@ -727,6 +727,8 @@ fn main() {
     let mut clock_running = false;
     let mut note_offs: Vec<(Instant, u8, u8)> = Vec::new();
     let mut last_status = Instant::now();
+    let mut pending: Vec<(usize, f32)> = Vec::new();
+    let mut last_glide = Instant::now();
 
     loop {
         match rx.recv_timeout(Duration::from_millis(5)) {
@@ -1008,17 +1010,21 @@ fn main() {
         }
         // glide between programs
         if let Some(mut m) = s.morph.take() {
-            if let Some((t0, secs)) = m.glide {
+            if let (Some((t0, secs)), true) = (m.glide, now.duration_since(last_glide) >= Duration::from_millis(20)) {
+                last_glide = now;
                 m.amount = (now.duration_since(t0).as_secs_f32() / secs.max(0.01)).min(1.0);
                 { let v = morph_values(&m, &toggles(&s)); apply_values(&mut s, &v, node, &send); }
                 if m.amount >= 1.0 {
                     s.program = Some(m.target);
                     if let Some(p) = s.patch { let _ = programs::set_last(&progs, p, m.target); }
                     println!("glide done: set {:02}", m.target + 1);
+                    cells_dirty = [true; 16]; // once, for the LOADED marks
                 }
                 else { s.morph = Some(m); }
                 header_dirty = true;
-                if s.view.is_some() { cells_dirty = [true; 16]; } else { for (k, d) in cells_dirty.iter_mut().enumerate() { if s.params.get(s.page * 16 + k).is_some_and(|p| p.is_some()) { *d = true; } } }
+                // redraw only what moved: the target set's cell, or cells whose value changed
+                if s.view.is_some() { if let Some(m) = &s.morph { cells_dirty[m.target] = true; } }
+                else { for (k, d) in cells_dirty.iter_mut().enumerate() { if s.params.get(s.page * 16 + k).is_some_and(|p| p.as_ref().is_some_and(|p| p.dirty)) { *d = true; } } }
             } else { s.morph = Some(m); }
         }
         // modulators -> offsets per param
@@ -1041,11 +1047,19 @@ fn main() {
             if p.local { p.dirty = false; continue; }
             let v = (p.value + s.offs[i]).clamp(0.0, 1.0);
             if (p.dirty || (v - p.sent).abs() > 0.0005) && now.duration_since(p.last_sent) >= SEND_INTERVAL {
-                send(osc::msg("/n_set", &[Arg::I(node), Arg::S(&p.name), Arg::F(v)]));
+                pending.push((i, v));
                 p.dirty = false; p.last_sent = now; p.sent = v;
                 if verbose { println!("{} = {:.4}", p.name, v); }
             }
         }
+        // one /n_set per up to 40 values: a set change or glide is a few messages,
+        // not ~180 separate ones (that flood caused dropouts)
+        for chunk in pending.chunks(40) {
+            let mut a = vec![Arg::I(node)];
+            for &(i, v) in chunk { if let Some(p) = s.params[i].as_ref() { a.push(Arg::S(&p.name)); a.push(Arg::F(v)); } }
+            send(osc::msg("/n_set", &a));
+        }
+        pending.clear();
         if let Some(t) = sys_dirty { if now.duration_since(t) > Duration::from_secs(2) { save_system(&s, &progs); sys_dirty = None; } }
         if spawn && now.duration_since(last_watch) >= WATCH_INTERVAL {
             last_watch = now;
