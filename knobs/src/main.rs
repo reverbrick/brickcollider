@@ -102,6 +102,7 @@ fn watch_key(dir: &Path, fallback: &str) -> (String, Option<std::time::SystemTim
 struct Param {
     name: String,
     value: f32,     // the knob's value (before modulation)
+    default: f32,   // the map's / def's default (B + A on a cell resets to it)
     hint: Hint,
     local: bool,    // bcknobs' own (MOD / SYS pages): never sent to the synth
     dirty: bool,
@@ -116,7 +117,7 @@ fn find<'a>(v: &'a [(String, f32)], name: &str) -> Option<f32> { v.iter().find(|
 fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)], now: Instant) -> Vec<Option<Param>> {
     let mk = |name: String, default: f32, hint: Hint, local: bool| {
         let value = find(carry, &name).unwrap_or(default);
-        Some(Param { name, value, hint, local, dirty: false, last_sent: now, sent: value })
+        Some(Param { name, value, default, hint, local, dirty: false, last_sent: now, sent: value })
     };
     let mut v: Vec<Option<Param>> = layout.into_iter().map(|k| k.and_then(|k| mk(k.name, k.default, k.hint, false))).collect();
     while v.len() % 16 != 0 { v.push(None); }
@@ -252,6 +253,7 @@ struct State {
     vol_shown: Option<Instant>, // volume buttons pressed: show VOL in the header for a while
     hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
     builds: Builds,
+    focus: Option<usize>, // the cell the d-pad cursor is on (shown once the d-pad is used)
 }
 
 /// Buttons for a (re)loaded layout. Toggles keep their state by name; "play"
@@ -289,15 +291,16 @@ impl State {
         let scale = self.params.iter().flatten().find(|p| p.hint == Hint::Scale).map_or(0.0, |p| p.value);
         self.music.step_label(v, scale)
     }
-    fn label(&self, p: &Param) -> String {
-        match &p.hint {
-            Hint::Value => format!("{:.3}", p.value),
-            Hint::Scale => self.music.scale_name(p.value).to_string(),
-            Hint::Step => self.step_label(p.value),
+    fn label(&self, p: &Param) -> String { self.label_v(&p.hint, p.value) }
+    fn label_v(&self, hint: &Hint, v: f32) -> String {
+        match hint {
+            Hint::Value => format!("{:.3}", v),
+            Hint::Scale => self.music.scale_name(v).to_string(),
+            Hint::Step => self.step_label(v),
             Hint::Slot => {
                 let palette = self.params.iter().flatten().filter(|q| q.hint == Hint::Step).count().max(1);
-                match self.music.slot_index(p.value, palette) {
-                    None if p.value < self.music.rest => "REST".into(),
+                match self.music.slot_index(v, palette) {
+                    None if v < self.music.rest => "REST".into(),
                     None => "TIE".into(),
                     Some(i) => {
                         let note = self.nth_slot(&Hint::Step, i).and_then(|k| self.params[k].as_ref()).map(|q| self.step_label(q.value));
@@ -305,12 +308,30 @@ impl State {
                     }
                 }
             }
-            Hint::Enum(names) => names.get(Hint::choice(p.value, names.len())).cloned().unwrap_or_default(),
-            Hint::Int(lo, hi) => format!("{}", lo + (p.value.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32),
-            Hint::Exp(lo, hi) => fmt_sig(Hint::exp(p.value, *lo, *hi)),
-            Hint::Bi => format!("{:+.2}", p.value * 2.0 - 1.0),
-            Hint::Dest => self.dest(p.value).and_then(|i| self.params[i].as_ref()).map_or("OFF".into(), |q| q.name.to_uppercase()),
+            Hint::Enum(names) => names.get(Hint::choice(v, names.len())).cloned().unwrap_or_default(),
+            Hint::Int(lo, hi) => format!("{}", lo + (v.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32),
+            Hint::Exp(lo, hi) => fmt_sig(Hint::exp(v, *lo, *hi)),
+            Hint::Bi => format!("{:+.2}", v * 2.0 - 1.0),
+            Hint::Dest => self.dest(v).and_then(|i| self.params[i].as_ref()).map_or("OFF".into(), |q| q.name.to_uppercase()),
         }
+    }
+    /// Without the controller (A held + an arrow): the value one step from slot's.
+    /// Lists, whole numbers, tunings, notes and MOD destinations move to the middle of
+    /// the next choice; other values by 2% (`fine`, X held: 0.2%).
+    fn pad_value(&self, slot: usize, dir: f32, fine: bool) -> Option<f32> {
+        let p = self.params.get(slot)?.as_ref()?;
+        let discrete = matches!(p.hint, Hint::Enum(_) | Hint::Int(..) | Hint::Dest | Hint::Scale | Hint::Step | Hint::Slot);
+        if !discrete { return Some((p.value + dir * if fine { 0.002 } else { 0.02 }).clamp(0.0, 1.0)); }
+        let at = |v: f32| self.label_v(&p.hint, v);
+        let (here, d) = (at(p.value), dir * 0.001);
+        let mut v = p.value;
+        while (0.0..=1.0).contains(&(v + d)) && at(v + d) == here { v += d; } // to the edge of this choice
+        if !(0.0..=1.0).contains(&(v + d)) { return Some(p.value); }          // already the last one
+        let start = v + d;
+        let next = at(start);
+        let mut end = start;
+        while (0.0..=1.0).contains(&(end + d)) && at(end + d) == next { end += d; }
+        Some(((start + end) / 2.0).clamp(0.0, 1.0))
     }
     /// The current sound as a program: knob values (MOD page included, SYS not) and
     /// toggle buttons except play.
@@ -459,6 +480,7 @@ fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
     fb.rect(x, y, cw, ch, BG);
     let (ix, iy, iw, ih) = (x + 4, y + 4, cw - 8, ch - 8);
     let Some(p) = s.param(k) else {
+        if s.focus == Some(k) { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, CYAN); }
         fb.rect(ix, iy, iw, ih, CELL_EMPTY);
         fb.text(ix + 12, iy + 12, 3, DIM, &format!("{}", k + 1));
         return;
@@ -467,6 +489,7 @@ fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
     let slot = s.slot(k);
     let playing = s.step.and_then(|i| s.mark_slot(Mark::Step, i)) == Some(slot) || s.seq.and_then(|i| s.mark_slot(Mark::Seq, i)) == Some(slot);
     if playing { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, PLAYING); } // playing slot / step: green frame
+    if s.focus == Some(k) { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, CYAN); } // the d-pad cursor
     fb.rect(ix, iy, iw, ih, CELL);
     let name: String = p.name.chars().take((iw - 24) / 18).collect();
     fb.text(ix + 12, iy + 12, 3, if p.local { CYAN } else { NAME }, &name);
@@ -598,6 +621,68 @@ fn nav(s: &mut State, code: u16) -> Vec<usize> {
     let old = v.sel;
     v.sel = sel; v.armed = false;
     vec![old, sel]
+}
+
+/// The d-pad on the knob pages, tracker style (LSDJ, M8): the d-pad moves the cursor
+/// (the first press only shows it); with A held (`edit`) left / right change the value
+/// under it by one step and up / down by a big step (4 choices or 10%). X held makes
+/// steps finer, as it does for knobs. Returns the cells to redraw and the param slot
+/// whose value changed.
+fn pad_edit(s: &mut State, code: u16, edit: bool) -> (Vec<usize>, Option<usize>) {
+    let Some(k) = s.focus else { s.focus = Some(0); return (vec![0], None) };
+    if edit {
+        let slot = s.slot(k);
+        let (dir, steps) = match code { input::DPAD_RIGHT => (1.0, 1), input::DPAD_LEFT => (-1.0, 1), input::DPAD_UP => (1.0, 5), input::DPAD_DOWN => (-1.0, 5), _ => return (vec![], None) };
+        let discrete = s.params.get(slot).and_then(|p| p.as_ref()).is_some_and(|p| matches!(p.hint, Hint::Enum(_) | Hint::Int(..) | Hint::Dest | Hint::Scale | Hint::Step | Hint::Slot));
+        let steps = if discrete && steps > 1 { 4 } else { steps };
+        let fine = s.fine;
+        let Some(old) = s.params.get(slot).and_then(|p| p.as_ref()).map(|p| p.value) else { return (vec![], None) };
+        let mut v = old;
+        for _ in 0..steps {
+            if let Some(p) = s.params[slot].as_mut() { p.value = v; }
+            match s.pad_value(slot, dir, fine) { Some(n) => v = n, None => break }
+        }
+        return set_cell(s, k, slot, old, v);
+    }
+    let (r, c) = (k / 4, k % 4);
+    let n = match code {
+        input::DPAD_UP => r.saturating_sub(1) * 4 + c, input::DPAD_DOWN => (r + 1).min(3) * 4 + c,
+        input::DPAD_LEFT => r * 4 + c.saturating_sub(1), input::DPAD_RIGHT => r * 4 + (c + 1).min(3), _ => k,
+    };
+    s.focus = Some(n);
+    if n == k { (vec![], None) } else { (vec![k, n], None) }
+}
+
+/// B held + A: the value under the cursor back to its default.
+fn pad_reset(s: &mut State) -> (Vec<usize>, Option<usize>) {
+    let Some(k) = s.focus else { return (vec![], None) };
+    let slot = s.slot(k);
+    let Some((old, d)) = s.params.get(slot).and_then(|p| p.as_ref()).map(|p| (p.value, p.default)) else { return (vec![], None) };
+    set_cell(s, k, slot, old, d)
+}
+
+fn set_cell(s: &mut State, k: usize, slot: usize, old: f32, v: f32) -> (Vec<usize>, Option<usize>) {
+    let Some(p) = s.params[slot].as_mut() else { return (vec![], None) };
+    p.value = v;
+    if v == old { return (vec![k], None); }
+    p.dirty = true;
+    s.knobs[k].picked = false; // a controller knob picks the value up again
+    (vec![k], Some(slot))
+}
+
+/// After a knob or the d-pad changed param `slot`: what else follows from it.
+#[allow(clippy::too_many_arguments)]
+fn param_changed(s: &State, slot: usize, spawn: bool, node: i32, send: &dyn Fn(Vec<u8>), outs: &Mutex<midiio::Outs>,
+                 clock_running: &mut bool, sys_dirty: &mut Option<Instant>, header_dirty: &mut bool, cells_dirty: &mut [bool; 16]) {
+    let Some(p) = s.params.get(slot).and_then(|p| p.as_ref()) else { return };
+    let name = p.name.as_str();
+    if matches!(p.hint, Hint::Scale | Hint::Step) { *cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
+    if name.starts_with("sys_") {
+        *sys_dirty = Some(Instant::now());
+        if name == "sys_level" && spawn { send(osc::msg("/n_set", &[Arg::I(MASTER_NODE), Arg::S("gain"), Arg::F(level_gain(s))])); }
+        if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); *header_dirty = true; }
+        if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && *clock_running { outs.lock().unwrap().send(&[midiio::STOP]); *clock_running = false; }
+    }
 }
 
 // ---- patch / program operations ---------------------------------------------
@@ -806,6 +891,7 @@ fn main() {
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
         view: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
+        focus: None,
         builds: Builds { dirs: compile::Dirs::new(&bundle, &synthdefs), compiling: None, then_load: None, failed: HashMap::new() },
     };
     s.program = start_set;
@@ -904,7 +990,9 @@ fn main() {
     let mut last_node = node;
     let mut last_glide = Instant::now();
     let mut last_vol = Instant::now() - Duration::from_secs(1);
-    let mut dpad: Option<(u16, Instant)> = None; // d-pad held on PATCHES / SETS: repeat
+    let mut dpad: Option<(u16, Instant)> = None; // d-pad held: repeat
+    let (mut a_held, mut b_held) = (false, false); // on the knob pages: A = edit, B + A = reset
+    let mut combo_start = false; // START went down with SELECT or on PATCHES / SETS: no play on release
     let mut src_seen = (None, None, String::new()); // mtimes of the .scd and .map of the patch to play, and its name
 
     loop {
@@ -1007,9 +1095,23 @@ fn main() {
             Ok(Ev::Pad(code, value)) => {
                 let down = value != 0;
                 let mut tap_select = false;
+                // SELECT held on the knob pages (the "shift" of trackers): A / B / X / Y are
+                // the patch's buttons 1-4 (held live, so hold buttons work), left / right
+                // switch pages
+                if select && s.view.is_none() && value != 2 {
+                    let b = match code { input::BTN_A => Some(0u8), input::BTN_B => Some(1), input::BTN_X => Some(2), input::BTN_Y => Some(3), _ => None };
+                    if let Some(b) = b { combo = true; midi_ev.push(midi::Ev::Button(b, down)); continue; }
+                    if (code == input::DPAD_LEFT || code == input::DPAD_RIGHT) && down && s.pages > 1 {
+                        combo = true;
+                        s.page = if code == input::DPAD_RIGHT { (s.page + 1) % s.pages } else { (s.page + s.pages - 1) % s.pages };
+                        s.unpick();
+                        header_dirty = true; cells_dirty = [true; 16];
+                        continue;
+                    }
+                }
                 match code {
                     input::BTN_SELECT if value != 2 => { if down { combo = false } else if !combo { tap_select = true } select = down; }
-                    input::BTN_START => { start = down; if down && select { combo = true } }
+                    input::BTN_START => { start = down; if down { combo_start = select || s.view.is_some(); } if down && select { combo = true } }
                     input::BTN_X if value != 2 && s.view.is_some() => {
                         if down { // PROGRAMS: switch grid
                             let patches = !s.view.as_ref().is_some_and(|v| v.patches);
@@ -1053,6 +1155,7 @@ fn main() {
                     continue;
                 }
                 if tap_select { // SELECT: open / close the PROGRAMS page
+                    a_held = false; b_held = false;
                     s.view = match s.view { Some(_) => None, None => Some(ProgView::new(&s, &progs, &synthdefs, false)) };
                     if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; }
                     s.unpick();
@@ -1147,9 +1250,34 @@ fn main() {
                     if full || s.view.as_ref().is_some_and(|v| !v.patches) { cells_dirty = [true; 16]; }
                     continue;
                 }
+                // without the controller, tracker style: the d-pad moves a cursor over the
+                // cells; A held + arrows change its value (left / right small, up / down big);
+                // B held + A resets it; START plays / stops
                 match code {
-                    input::BTN_A => midi_ev.push(midi::Ev::Button(0, down)), // = controller button 1
-                    input::BTN_B => midi_ev.push(midi::Ev::Button(1, down)), // = controller button 2
+                    input::DPAD_UP | input::DPAD_DOWN | input::DPAD_LEFT | input::DPAD_RIGHT => {
+                        dpad = down.then(|| (code, Instant::now() + DPAD_DELAY));
+                        if down {
+                            let (cells, changed) = pad_edit(&mut s, code, a_held);
+                            for k in cells { cells_dirty[k] = true; }
+                            if let Some(slot) = changed { param_changed(&s, slot, spawn, node, &send, &outs, &mut clock_running, &mut sys_dirty, &mut header_dirty, &mut cells_dirty); }
+                        }
+                        continue;
+                    }
+                    input::BTN_A => {
+                        a_held = down;
+                        if down && b_held {
+                            let (cells, changed) = pad_reset(&mut s);
+                            for k in cells { cells_dirty[k] = true; }
+                            if let Some(slot) = changed { param_changed(&s, slot, spawn, node, &send, &outs, &mut clock_running, &mut sys_dirty, &mut header_dirty, &mut cells_dirty); }
+                        }
+                        continue;
+                    }
+                    input::BTN_B => { b_held = down; continue; }
+                    input::BTN_START if !down && !select && !combo_start => {
+                        // the patch's play button (else button 1), as a press and release
+                        let n = s.buttons.iter().find(|b| b.map.name == "play").map_or(1, |b| b.map.n);
+                        midi_ev.push(midi::Ev::Button((n - 1) as u8, true)); midi_ev.push(midi::Ev::Button((n - 1) as u8, false));
+                    }
                     input::BTN_L1 | input::BTN_R1 if down && s.pages > 1 => {
                         s.page = if code == input::BTN_R1 { (s.page + 1) % s.pages } else { (s.page + s.pages - 1) % s.pages };
                         s.unpick(); // keep raw: crossing still detectable
@@ -1163,10 +1291,13 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if let Some((code, t)) = dpad {
-            if s.view.is_none() { dpad = None; }
-            else if Instant::now() >= t {
-                for k in nav(&mut s, code) { cells_dirty[k] = true; }
-                header_dirty = true;
+            if Instant::now() >= t {
+                if s.view.is_some() { for k in nav(&mut s, code) { cells_dirty[k] = true; } header_dirty = true; }
+                else {
+                    let (cells, changed) = pad_edit(&mut s, code, a_held);
+                    for k in cells { cells_dirty[k] = true; }
+                    if let Some(slot) = changed { param_changed(&s, slot, spawn, node, &send, &outs, &mut clock_running, &mut sys_dirty, &mut header_dirty, &mut cells_dirty); }
+                }
                 dpad = Some((code, Instant::now() + DPAD_REPEAT));
             }
         }
@@ -1221,15 +1352,8 @@ fn main() {
                     kn.raw = Some(raw);
                     s.knobs[k] = kn;
                     cells_dirty[k] = true;
-                    if let Some(name) = changed {
-                        let hint = s.params[slot].as_ref().map(|p| p.hint.clone());
-                        if matches!(hint, Some(Hint::Scale) | Some(Hint::Step)) { cells_dirty = [true; 16]; } // notes shown elsewhere depend on it
-                        if name.starts_with("sys_") {
-                            sys_dirty = Some(Instant::now());
-                            if name == "sys_level" && spawn { send(osc::msg("/n_set", &[Arg::I(MASTER_NODE), Arg::S("gain"), Arg::F(level_gain(&s))])); }
-                            if name == "sys_clock" { send(osc::msg("/n_set", &[Arg::I(node), Arg::S("ext"), Arg::F(s.choice("sys_clock", 2) as f32)])); header_dirty = true; }
-                            if name == "sys_clkout" && s.choice("sys_clkout", 2) == 0 && clock_running { outs.lock().unwrap().send(&[midiio::STOP]); clock_running = false; }
-                        }
+                    if changed.is_some() {
+                        param_changed(&s, slot, spawn, node, &send, &outs, &mut clock_running, &mut sys_dirty, &mut header_dirty, &mut cells_dirty);
                     }
                 }
                 midi::Ev::Button(cc, down) => {
@@ -1374,5 +1498,55 @@ fn main() {
                 last_draw = now;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use super::*;
+    fn state() -> State {
+        let k = |name: &str, default: f32, hint: Hint| Some(synthdef::KnobMap { name: name.into(), default, hint });
+        let layout = vec![k("cutoff", 0.5, Hint::Value), k("wave", 0.0, Hint::Enum(vec!["SIN".into(), "TRI".into(), "SAW".into()])), k("len", 0.0, Hint::Int(1, 16))];
+        let params = build_params(layout, &[], Instant::now());
+        let d = std::env::temp_dir();
+        State {
+            def: "t".into(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params, knobs: [Knob::default(); 16], buttons: vec![], page: 0,
+            midi: None, music: synthdef::Music::default(), titles: vec![], step: None, seq: None, view: None, program: None, morph: None,
+            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None,
+            builds: Builds { dirs: compile::Dirs::new(&d, &d), compiling: None, then_load: None, failed: HashMap::new() },
+        }
+    }
+    fn label(s: &State, k: usize) -> String { s.label(s.param(k).unwrap()) }
+    #[test] fn cursor_and_steps() {
+        let mut s = state();
+        assert_eq!(pad_edit(&mut s, input::DPAD_RIGHT, false), (vec![0], None)); // first press shows the cursor
+        assert_eq!(pad_edit(&mut s, input::DPAD_RIGHT, false), (vec![0, 1], None));
+        assert_eq!(pad_edit(&mut s, input::DPAD_UP, false).0, Vec::<usize>::new()); // top row: stays
+        // a list moves one choice per press, landing mid-choice
+        assert_eq!(label(&s, 1), "SIN");
+        assert_eq!(pad_edit(&mut s, input::DPAD_RIGHT, true).1, Some(1));
+        assert_eq!(label(&s, 1), "TRI");
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert_eq!(label(&s, 1), "SAW");
+        assert_eq!(pad_edit(&mut s, input::DPAD_RIGHT, true).1, None); // last choice: no change
+        // whole numbers: one per press, up = 4
+        pad_edit(&mut s, input::DPAD_RIGHT, false);
+        assert_eq!(label(&s, 2), "1");
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert_eq!(label(&s, 2), "2");
+        pad_edit(&mut s, input::DPAD_UP, true);
+        assert_eq!(label(&s, 2), "6");
+        // continuous: 2%, up 10%, X (fine) 0.2%
+        s.focus = Some(0);
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert!((s.param(0).unwrap().value - 0.52).abs() < 1e-4);
+        pad_edit(&mut s, input::DPAD_DOWN, true);
+        assert!((s.param(0).unwrap().value - 0.42).abs() < 1e-4);
+        s.fine = true;
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert!((s.param(0).unwrap().value - 0.422).abs() < 1e-4);
+        // B + A: back to the default
+        assert_eq!(pad_reset(&mut s).1, Some(0));
+        assert_eq!(s.param(0).unwrap().value, 0.5);
     }
 }
