@@ -1,37 +1,201 @@
 # BrickCollider
 
-A standalone SuperCollider instrument on the TrimUI Brick (Allwinner A133, 4x Cortex-A53, Tina Linux / glibc 2.33, running NextUI).
-SuperCollider (`scsynth`) does all the audio. A minimal Rust UI on the Brick will show a 4x4 grid of parameters played from a 16-knob USB MIDI controller (14-bit CC), with PLAY/FREEZE/PAGE on the Brick's buttons, and will control scsynth over OSC.
+**A pocket SuperCollider instrument for the TrimUI Brick.** It runs real `scsynth` natively on the handheld with low-latency JACK audio. A small Rust front end shows each patch as pages of 16 parameters. You play it with a 16-knob USB MIDI controller or with the Brick's own d-pad and buttons, tracker style.
 
-## Status
+![The PALETTE page of bc_perf: 16 pitches in just intonation](docs/screens/palette.png)
 
-| Phase | State |
+- **Real SuperCollider on a handheld.** `scsynth` 3.11.2 runs on the Brick's Allwinner A133 (4× Cortex-A53) through `jackd` directly on the codec, with no system mixer in the way. It ran 30 minutes at 48 kHz, 128-frame periods, with 0 xruns.
+- **Patches compile on the device.** Copy a `.scd` file to the SD card and pick it in the patch list. The bundled headless `sclang` compiles it in a few seconds while the sound keeps playing. Nothing is rebuilt until the source changes.
+- **Hot reload from the Mac.** `scripts/push-synth.sh patch.scd` pushes, compiles and swaps the synth in about 5 s, and keeps the knob values.
+- **Any number of parameters.** A patch's `.map` lays its controls out on named pages of 16. bc_perf has 180 controls on 12 pages.
+- **Sets and morphing.** Every patch has 16 stored sets. A knob morphs from the current sound towards a set, and L1/R1 glide between sets.
+- **Built-in modulation and sync.** Each patch gets 4 LFOs that can target any of its parameters by name. There's also MIDI clock in and out, and MIDI notes out with microtonal pitch bend.
+- **Recording.** Y records the output to a 24-bit WAV on the SD card.
+- **Microtonal throughout.** The patches share tuning tables (just intonation, 12-TET, Bohlen–Pierce and others, or your own ratios and cents) and show pitches as notes with cents.
+- **Nothing to install on the Mac but `adb` and `gh`.** Everything is built in GitHub Actions for the Brick's exact runtime.
+
+## Screens
+
+| | |
 |---|---|
-| 1. Hardware investigation | done: [docs/phase1-hardware.md](docs/phase1-hardware.md) |
-| 2. scsynth feasibility | done: native audio confirmed by ear: [docs/phase2-3-audio.md](docs/phase2-3-audio.md) |
-| 3. Audio proof | done: buffer sweep, load, governor, and a clean 30-min stability run (0 xruns) |
-| 4. Control UI (Rust, MIDI knobs → OSC) | in progress: knobs work by ear; 4x4 grid + buttons deployed, waiting for a device test; hot-reloaded patches work ([docs/phase4/](docs/phase4/README.md)) |
+| ![MAIN page of bc_perf, with the d-pad cursor on TEMPO](docs/screens/main.png) | ![SEQUENCE page: 16 steps that call palette slots](docs/screens/sequence.png) |
+| **The grid.** Each page shows 16 parameters, one per knob. The cyan frame is the d-pad cursor. The header shows the page, the patch's four buttons (lit when on) and the MIDI status. | **Labels that mean something.** Hints in the `.map` show notes with cents, palette slots, choice names, whole numbers and tunings instead of 0–1. |
+| ![PATCHES: a list of every installed patch with a detail panel](docs/screens/patches.png) | ![SETS: the playing patch's 16 stored sets](docs/screens/sets.png) |
+| **PATCHES.** Every installed or source patch, with no limit. The panel shows the selected patch's size, buttons and stored sets. Tags mark the PLAYING patch and ones that are NEW, CHANGED, COMPILING or have an ERROR. | **SETS.** The 16 stored sets of the playing patch. Turn knob *n* to morph towards set *n*, press A to load one, or press START twice to store one. |
+| ![MOD: four LFOs per patch](docs/screens/mod.png) | ![SYS: clock, MIDI out, morph time and level](docs/screens/sys.png) |
+| **MOD.** Every patch gets 4 modulators (SINE, TRI, RAMP, SQR, S&H, DRIFT). A modulator can target any of the patch's parameters, and its target shows a cyan marker on the bar. | **SYS.** Clock source (INT or EXT MIDI clock), MIDI clock and notes out, morph/glide time, and LEVEL, the instrument's own volume. |
 
-## How builds work
+## Getting started
 
-Nothing is compiled on the Mac or on the Brick.
-
-- **CI** ([.github/workflows/build.yml](.github/workflows/build.yml)) runs on GitHub's arm64 runners inside `debian:bullseye`. Debian 11 has glibc 2.31 and GCC 10's libstdc++, the same runtime the Brick has or older, so the output runs on the device unmodified. It uploads an SD-card-ready `BrickCollider/` folder as an artifact, plus a release zip for `v*` tags.
-- **Deploy** ([scripts/deploy.sh](scripts/deploy.sh)) downloads the latest artifact with `gh` and pushes it to `/mnt/SDCARD/BrickCollider` with `adb`.
-- **Local container** ([.devcontainer/](.devcontainer/)) describes the same environment for VS Code or `scripts/dev.sh`. It's optional and needs a few GB of disk.
-
-## On the device
+You need a TrimUI Brick running [NextUI](https://github.com/LoveRetro/NextUI), connected over USB with adb enabled. On the Mac you need `adb` and the GitHub CLI `gh`.
 
 ```bash
 scripts/deploy.sh
 ```
+
+This downloads the latest CI build and pushes it to `/mnt/SDCARD/BrickCollider`. It also installs **Tools → BrickCollider** in NextUI. To install by hand instead, take a release zip (built for `v*` tags), which holds the same folder:
+1. Unzip it into the SD card root.
+2. Copy `BrickCollider/BrickCollider.pak` to `Tools/tg5040/`.
+
+On the Brick, open **Tools → BrickCollider**. Audio starts and the last used patch and set come up. **SELECT + START** quits and stops the audio.
+
+## Playing
+
+### With the knob controller
+
+This is built around a 16-knob 14-bit USB MIDI controller (an OpenDeck "pico_pe" from Shantea Controls; see [docs/phase4](docs/phase4/README.md)). Any controller that sends CC 0–15 with 14-bit LSBs on CC 32–47 behaves the same way.
+
+- **Knobs 1–16** are the 16 cells of the page. A cell's bar stays dim until the knob reaches the stored value, so nothing jumps. A white marker shows where the knob physically is.
+- The controller's **4 buttons** are the patch's buttons, set in its `.map` (bc_perf: PLAY, FREEZE, MUTATE, FILL).
+- **L1 / R1** change page. Hold **X** for FINE, which moves values at a tenth of the speed.
+
+### Without a controller (tracker style)
+
+The Brick on its own uses the conventions of LSDJ and the Dirtywave M8:
+
+| Input | Action |
+|---|---|
+| **D-pad** | Show the cursor and move it between cells |
+| **A held + left / right** | Change the value by one step (one choice, note or whole number, otherwise 2%) |
+| **A held + up / down** | Big step (4 choices or 10%) |
+| **+ X held** | Finer steps |
+| **B held + A** | Reset the value to its default |
+| **START** | Play / stop (the patch's play button) |
+| **SELECT + A / B / X / Y** | The patch's buttons 1–4, held for as long as you hold them |
+| **SELECT + left / right** | Previous / next page |
+| **Y** | Start / stop recording to `BrickCollider/recordings/rec-NNN.wav` |
+| **Volume buttons** | System volume (the codec's hardware volume, shown as VOL in the header) |
+
+When a controller is connected too, a knob picks up a value changed on the Brick before it moves it.
+
+### SETS and PATCHES
+
+**SELECT** opens SETS:
+- **D-pad** or a knob picks a set. **A** loads it, and **START** pressed twice stores the current sound there.
+- **L1 / R1** glide to the previous / next stored set over the SYS morph time.
+- **X** switches to PATCHES.
+
+In PATCHES:
+- **D-pad up / down** moves the selection (hold to repeat), **left / right** moves a page, and knob 1 scrolls the whole list.
+- **A** loads the selected patch with its last used set. **L1 / R1** load the previous / next patch.
+- **B** or **SELECT** goes back.
+
+## Patches
+
+Fifteen original patches are included. All use core UGens only, so there are no extra plugins and no sample files. Most draw pitches from a shared palette in the current tuning.
+
+| Patch | |
+|---|---|
+| [bc_perf](patches/bc_perf.scd) | The default. Indexed sequencing in the spirit of the ER-101:<br>• a palette of 16 pitches in a custom tuning, and 16 steps that call palette slots;<br>• four tracks reorder them with stride, permutation, ping-pong and random walks against euclidean rhythms;<br>• per-step accents and ratchets, chords, tracks that steer each other;<br>• a slow PROCESS arc over 1–30 minutes.<br>180 controls. |
+| [bc_acid](patches/bc_acid.scd) | Monophonic resonant bass sequencer with per-step accent and slide |
+| [bc_arp](patches/bc_arp.scd) | Pulse arpeggiator of two interlocking voices reading one palette |
+| [bc_chaos](patches/bc_chaos.scd) | A voice played by chaotic systems: Lorenz attractors bend pitch and timbre |
+| [bc_drift](patches/bc_drift.scd) | Generative 16-step dub voice, drone and kick with ping-pong delay |
+| [bc_drone](patches/bc_drone.scd) | Deep, slowly evolving drone of eight voices |
+| [bc_euclid](patches/bc_euclid.scd) | Six-voice synthesized drum machine, each voice its own euclidean loop |
+| [bc_fm](patches/bc_fm.scd) | Four-operator FM, drone chord or slow generative melody |
+| [bc_grain](patches/bc_grain.scd) | Granular cloud of synthesized grains |
+| [bc_mod](patches/bc_mod.scd) | West-coast voice: complex oscillator, wavefolder, low-pass gate |
+| [bc_organ](patches/bc_organ.scd) | Additive organ of four pulsing voices with rotor |
+| [bc_pad](patches/bc_pad.scd) | Slow chord pad moving through a progression of up to 8 chords |
+| [bc_pluck](patches/bc_pluck.scd) | Six Karplus-Strong strings strumming palette chords |
+| [bc_shepard](patches/bc_shepard.scd) | Endless Shepard–Risset glissandi |
+| [bc_wind](patches/bc_wind.scd) | Wind, waves, rain and rumble, plus a wind that sings in tune |
+
+### Writing a patch
+
+A patch is a `.scd` file that writes its SynthDef with `.writeDefFile(thisProcess.argv[0])`, plus an optional `<name>.map` that lays out the knobs:
+
+```
+@page MAIN
+filter resonance delay feedback
+amp tempo:exp:40:240 tuning:tuning width
+@page VOICE
+shape:SAW/PULSE/TRI  octave:-2..2  - drift:bi
+b1=play b2=freeze b3=t_mutate:trig b4=fill:hold
+```
+
+- **Order.** Control names go in knob order, and `-` leaves a knob empty. `@page NAME` starts a page, and there can be any number of pages.
+- **Hints** set the label after a name:
+
+  | Hint | Shows |
+  |---|---|
+  | `:A/B/C` | Named choices |
+  | `:1..16` | A whole number |
+  | `:exp:LO:HI` | An exponential range |
+  | `:bi` | A value around zero |
+  | `:tuning` | The tuning name |
+  | `:step` | A palette note |
+  | `:slot` | A palette slot and its note |
+
+- **Tunings.** `@tuning NAME …` lines define the tunings, as ratios or cents.
+- **Buttons.** Assign buttons with `bN=control`, plus a mode: toggle (the default), `:hold` or `:trig`.
+- **No map.** Without a map, the knobs follow the SynthDef's control order.
+
+**On the device:**
+1. Copy the `.scd` and `.map` into `BrickCollider/patches/`. The patch appears in PATCHES tagged NEW.
+2. Press **A**. The bundled sclang compiles it in 3–6 s while the sound keeps playing, then loads it.
+3. If the compile fails, the patch is tagged ERROR and the panel shows sclang's error lines.
+
+Compiled defs go to `synthdefs/` with a `.stamp` holding a hash of their source and map. When you edit either one, the patch shows CHANGED and recompiles on its next load.
+
+**From the Mac:**
+
+```bash
+scripts/push-synth.sh patches/my_patch.scd
+```
+
+This pushes the source and map and switches the running BrickCollider to the patch. The Brick compiles it and swaps the synth without restarting audio or the screen, keeping knob values for controls with the same name. It prints `compiled …` or sclang's errors. No SuperCollider is needed on the Mac.
+
+## Where things are kept
+
+Everything is plain text on the SD card, so you can edit it on a computer too.
+
+```
+BrickCollider/patches/<name>.scd, .map       patch sources (compiled on the Brick)
+BrickCollider/synthdefs/<name>.scsyndef      compiled patches, with .map and .stamp
+BrickCollider/programs/<patch>/NN.prog       set NN of a patch: values by name
+BrickCollider/programs/<patch>/patch.txt     the patch's last used set
+BrickCollider/programs/last.txt              the patch to start with
+BrickCollider/programs/system.txt            SYS settings
+BrickCollider/recordings/rec-NNN.wav         recordings (24-bit stereo)
+```
+
+## How it works
+
+```
+ knob controller ──USB MIDI──┐
+ d-pad, buttons ──evdev──────┤
+                             ▼
+                  bcknobs (Rust, std only) ──/dev/fb0──▶ screen
+                     │   │
+          OSC (UDP)  │   └─ MIDI clock and notes ──▶ other MIDI devices
+                     ▼
+                  scsynth 3.11.2 ──JACK──▶ hw:0,0 (codec, no dmix)
+                     ▲
+          sclang 3.11.2 (headless, compiles .scd → .scsyndef on demand)
+```
+
+- **bcknobs** reads MIDI and the Brick's inputs, draws the grid straight to the framebuffer and controls scsynth over OSC. It writes only changed rectangles and spreads big redraws over several frames, because large framebuffer writes starve the audio threads.
+- **`bc start`** runs `jackd` directly on `hw:0,0`. This bypasses the system's dmix and its roughly 170 ms of buffering. Then it starts `scsynth` on UDP 57110. LEVEL is applied after the patch by `bc_master`, which has a limiter so a boost doesn't clip.
+- **Nothing is compiled on the Mac or on the Brick, except patches.** CI ([.github/workflows/build.yml](.github/workflows/build.yml)):
+  - runs on GitHub's arm64 runners inside `debian:bullseye`, whose glibc 2.31 and GCC 10 libstdc++ are no newer than what the Brick has, so the output runs unmodified;
+  - builds scsynth, jackd, a headless sclang and bcknobs;
+  - compiles and stamps the bundled patches;
+  - uploads an SD-card-ready `BrickCollider/` folder, plus a release zip for `v*` tags.
+
+  [scripts/check-abi.sh](scripts/check-abi.sh) fails the build if anything needs glibc > 2.33.
+
+### From the command line
+
+Over adb, the on-device script `bc` controls everything:
 
 ```bash
 adb shell /mnt/SDCARD/BrickCollider/bc start 256 3
 ```
 
 ```bash
-adb shell /mnt/SDCARD/BrickCollider/bc tone 440
+adb shell /mnt/SDCARD/BrickCollider/bc ui
 ```
 
 ```bash
@@ -42,46 +206,34 @@ adb shell /mnt/SDCARD/BrickCollider/bc status
 adb shell /mnt/SDCARD/BrickCollider/bc stop
 ```
 
-`bc start [period] [nperiods] [rate]` starts `jackd` directly on `hw:0,0`, bypassing the system's dmix mixer and its roughly 170 ms of buffering. It then starts `scsynth` on UDP port 57110 and loads the test SynthDef. Logs go to `/tmp/brickcollider/`.
+- **`bc start [period] [nperiods] [rate]`** starts the audio.
+- **`bc ui`** runs the screen, the same as the Tools entry.
+- **`bc knobs`** runs the knobs without the screen.
+- **`bc tone 440`** plays a test tone.
 
-## Performance screen
+Logs go to `/tmp/brickcollider/`.
 
-On the Brick, open **Tools → BrickCollider** (installed by `scripts/deploy.sh`). This starts audio and shows a 4x4 grid of the patch's parameters, played from the 16-knob controller:
-
-- A tile's bar is dim until its knob picks up the current value. A white marker shows where the knob physically is.
-- The controller's 4 buttons drive patch controls set in the patch's `.map` (default: 1 = PLAY, 2 = FREEZE). **L1/R1** change page, and **SELECT+START** quits (stops audio).
-- **Without the controller**, tracker style (as in LSDJ or the M8): the **d-pad** moves a cyan cursor over the cells; **A held + left/right** changes the value under it by one step (one choice for lists, whole numbers, tunings, notes and MOD destinations, else 2%), **A held + up/down** by a big step (4 choices or 10%); **X** held as well makes steps finer. **B held + A** resets the value to its default. **START** plays/stops (the patch's play button). **SELECT** held is the shift: **SELECT + A/B/X/Y** are the patch's buttons 1–4 (held as long as you hold them), **SELECT + left/right** change page. A controller knob picks a changed value up again before it moves it.
-- **X** held = FINE: knobs move their value at a tenth of the speed. **Y** starts/stops recording the output to `BrickCollider/recordings/rec-NNN.wav` (24-bit stereo, written by scsynth).
-- **SELECT** opens **SETS**: the playing patch's 16 sets of values. Turning knob n morphs from the current sound towards set n (turn further for more), the **d-pad** or a knob picks a set, **A** loads it outright, **START** twice stores the current sound there, and **L1/R1** glide to the previous/next stored set over the SYS morph time. **X** switches to **PATCHES**, a list of every installed patch (no limit; new patches appear on their own) with a panel showing the selected one's knobs, pages, buttons and stored sets. **D-pad** up/down moves (held: repeats), left/right a page, knob 1 scrolls the whole list, **A** loads the patch with its last used set and shows its sets, **L1/R1** load the previous/next patch. **B** or **SELECT** goes back. Sets are plain text in `BrickCollider/programs/<patch>/` (`NN.prog` is set NN, `patch.txt` the last used set); BrickCollider starts in the last used patch (`programs/last.txt`) and set. Folders from the older 16-slot layout are moved over by patch name at the first start (a second slot of the same patch adds its sets to the free ones; anything that doesn't fit goes to `programs/trash/`). **Patches from source**: every `.scd` in `BrickCollider/patches/` (copy one onto the SD card, with its `.map`) is in the list. One that is not compiled yet is tagged NEW, one whose source or map changed CHANGED; **A** (or L1/R1) compiles it with the bundled headless sclang 3.11.2, then loads it. It takes 3–6 s and the sound keeps playing. A failed compile is tagged ERROR and the panel shows sclang's error lines. Compiled defs go to `synthdefs/` with a `.stamp` holding a hash of the source they came from, so nothing is rebuilt until the text changes; CI compiles and stamps the bundled patches with the same sclang. The list widget (`knobs/src/browser.rs`) is generic, for file lists such as samples and recordings later.
-- After the patch's own pages, every patch gets two of bcknobs' own. **MOD**: 4 modulators (shape SINE/TRI/RAMP/SQR/S&H/DRIFT, rate 0.01–5 Hz, depth ±, destination = any of the patch's parameters by name), shown as a cyan marker on the target's bar. **SYS**: clock in (INT, or EXT = follow MIDI clock and start/stop), MIDI clock out, MIDI notes out (tracks on channels 1–3, percussion on 10, pitch bend ±2 for microtonal tunings), the glide time and LEVEL, the instrument's own volume in dB (−30 = off … 0 … +12, applied after the patch by `bc_master`, with a limiter so the boost doesn't clip). The Brick's volume buttons are the system volume: they step the codec's hardware volume (shown as VOL in the header), which NextUI's volume keys don't reach while BrickCollider runs; it starts from whatever level NextUI left. SYS is kept in `programs/system.txt`. MIDI goes to and from every MIDI device other than the knob controller.
-
-Over adb, `bc ui` does the same, and `bc knobs` runs the knobs without the screen.
-
-## Fast patch loop (no CI)
-
-```bash
-scripts/push-synth.sh path/to/patch.scd
-```
-
-This pushes the source (plus `<name>.map`, if present) to `BrickCollider/patches/` and switches to the patch; no SuperCollider is needed on the Mac. The running `bcknobs` compiles it with the bundled headless sclang (3–6 s, sound keeps playing; COMPILING shows in the header), prints the result or sclang's errors, and swaps the synth in about a second, without restarting audio or the screen, and keeps knob values for controls with the same name. A `.scd` writes its defs with `.writeDefFile(thisProcess.argv[0])`. A `<name>.map` lists control names in knob order, with `-` for an empty knob and `@page NAME` to start a named page (any number of pages, so a 100-parameter drone is just a longer map). After a name, a hint sets the screen label: `:A/B/C` names the choices (the knob range split evenly), `:1..16` a whole number, `:exp:LO:HI` an exponential range, `:bi` a value around zero, `:tuning`, `:step` (palette note) and `:slot` (palette slot and its note). The map also takes button assignments such as `b1=play b2=freeze b3=t_mutate:trig b4=fill:hold` (modes: toggle (default), hold, trig). Without a map, knobs follow the SynthDef's control order. Patches live in [patches/](patches/); [bc_drift](patches/bc_drift.scd) uses all 16 knobs and 4 buttons. [bc_perf](patches/bc_perf.scd), the default patch, is indexed sequencing in the spirit of the ER-101: a palette of 16 pitches in a custom tuning (`@tuning` lines in its map: ratios or cents, plus FREE), and a 16-step sequence whose steps name palette slots. Four tracks call either one by index and reorder it with stride, permutation, ping-pong, accumulation and random walks against euclidean rhythms. Each step also has a second value (STEP-B, routed per track to accent, tone, decay, send or pan) and a gate length or ratchet (GATE). Tracks can play chords, steer each other (FOLLOW shifts a track's index by another's note) and a slow PROCESS arc grows density, permutation or both over 1–30 minutes. The original bc_perf voice is its lead. 180 controls on twelve pages: MAIN, PALETTE, SEQUENCE, STEP-B, GATE, RHYTHM, INDEX, MOTION, VOICE, SOUND, MIX, PROCESS. CI is for releases and Rust changes.
-
-## Layout
+## Repository layout
 
 ```
-device/bc               on-device control script (busybox sh)
-tools/oscsend.c         minimal OSC sender (the Brick has no python)
-tools/mksynthdef.py     writes SynthDefs in binary SCgf v2 format, without sclang
-scripts/bundle-debian.sh  CI: collect scsynth, jackd, plugins, and the libs the Brick lacks
-scripts/check-abi.sh    CI: fail if anything needs glibc > 2.33 or GLIBCXX > 3.4.28
-scripts/deploy.sh       Mac: download the CI artifact and adb push it (also installs the Tools pak)
-scripts/push-synth.sh   Mac: push a patch source; the Brick compiles and hot-swaps it
-knobs/                  bcknobs (Rust, std only): MIDI knobs -> OSC, 4x4 grid on /dev/fb0, hot reload
+knobs/                    bcknobs: MIDI and buttons -> OSC, the screens, sets, on-device compiling
+patches/                  the bundled patches (.scd + .map)
+device/bc                 on-device control script (busybox sh)
 device/BrickCollider.pak  NextUI Tools launcher
-docs/                   phase reports and raw command output
+tools/oscsend.c           minimal OSC sender (the Brick has no python)
+tools/mksynthdef.py       writes binary SynthDefs without sclang
+scripts/deploy.sh         Mac: download the CI build and adb push it
+scripts/push-synth.sh     Mac: push a patch source; the Brick compiles and hot-swaps it
+scripts/bundle-debian.sh  CI: collect scsynth, jackd, sclang, plugins and the libs the Brick lacks
+scripts/check-abi.sh      CI: fail if anything needs glibc > 2.33 or GLIBCXX > 3.4.28
+docs/                     hardware and audio investigation reports
 ```
 
-## Device notes
+## Notes
 
-- The SD card is exFAT, so the bundle has no symlinks: libraries are copied under their soname.
-- Background processes started over adb need `start-stop-daemon -b`; `nohup` and `setsid` don't survive the adb session ending.
-- PORTS.pak rewrites the first line of any file you launch through it. Never launch binaries from the NextUI file browser.
+- **Development history.**
+  - The hardware and audio investigation is in [docs/phase1-hardware.md](docs/phase1-hardware.md) and [docs/phase2-3-audio.md](docs/phase2-3-audio.md). It covers buffer sizes, load, the CPU governor and a 30-minute stability run.
+  - The controller capture is in [docs/phase4](docs/phase4/README.md).
+- **SD card.** It's exFAT, so the bundle has no symlinks. Libraries are copied under their soname.
+- **Background processes.** One started over adb needs `start-stop-daemon -b`. `nohup` and `setsid` don't survive the adb session ending.
+- **PORTS.pak.** It rewrites the first line of any file launched through it. Never launch binaries from the NextUI file browser.
