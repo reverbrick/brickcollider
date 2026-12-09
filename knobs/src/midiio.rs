@@ -1,7 +1,8 @@
 //! MIDI devices besides the knob controller: everything in /dev/snd/midiC*D0 that is
 //! not the controller gets MIDI clock and notes out, and any device can send clock in.
 //! The controller is the card whose ALSA id (/proc/asound/cardN/id) matches
-//! `--controller` (default `picope`), else the first device.
+//! `--controller` (default `picope`), else the first device that isn't the
+//! Temps Utile bridge (tu-bridge/), which is never a controller.
 use std::fs::File;
 use std::io::Write;
 
@@ -19,10 +20,16 @@ pub fn devices() -> Vec<(String, String)> {
     v
 }
 
-/// The controller's path among `devs`: `fixed`, else the card named `want`, else the first.
+/// ALSA card id of the Temps Utile running tu-bridge (its USB product name).
+pub const BRIDGE_ID: &str = "BrickBridge";
+
+/// The controller's path among `devs`: `fixed`, else the card named `want`, else the
+/// first that isn't the bridge.
 pub fn controller(devs: &[(String, String)], fixed: Option<&str>, want: &str) -> Option<String> {
     if let Some(f) = fixed { return Some(f.to_string()); }
-    devs.iter().find(|(_, id)| id == want).or(devs.first()).map(|(p, _)| p.clone())
+    devs.iter().find(|(_, id)| id == want)
+        .or_else(|| devs.iter().find(|(_, id)| id != BRIDGE_ID))
+        .map(|(p, _)| p.clone())
 }
 
 /// Open outputs: every device except the controller.
@@ -71,5 +78,10 @@ mod tests {
         assert_eq!(controller(&devs, None, "picope").as_deref(), Some("/dev/snd/midiC1D0"));
         assert_eq!(controller(&devs, None, "other").as_deref(), Some("/dev/snd/midiC1D0"));
         assert_eq!(controller(&devs[1..], None, "picope").as_deref(), Some("/dev/snd/midiC2D0"));
+        // the bridge is never the controller, even when it's the only device
+        let bridge = vec![("/dev/snd/midiC1D0".to_string(), BRIDGE_ID.to_string()), ("/dev/snd/midiC2D0".to_string(), "picope".to_string())];
+        assert_eq!(controller(&bridge, None, "picope").as_deref(), Some("/dev/snd/midiC2D0"));
+        assert_eq!(controller(&bridge, None, "other").as_deref(), Some("/dev/snd/midiC2D0"));
+        assert_eq!(controller(&bridge[..1], None, "picope"), None);
     }
 }
