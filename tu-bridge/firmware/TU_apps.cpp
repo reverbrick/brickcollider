@@ -22,6 +22,7 @@
 #include <Arduino.h>
 #include "TU_apps.h"
 #include "APP_CLK.h"
+#include "APP_BRIDGE.h"
 
 #include "TU_patterns.h"
 #include "TU_global_config.h"
@@ -33,6 +34,7 @@
 #include "util/util_macros.h"
 
 static constexpr TU::App available_apps[] = {
+  INSTANTIATE_APP("BB", 0x0100, "BrickBridge", BRIDGE),
   INSTANTIATE_APP("CL", 0x0101, "6xclocks", CLOCKS),
 };
 

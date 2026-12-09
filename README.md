@@ -80,6 +80,15 @@ In PATCHES:
 - **A** loads the selected patch with its last used set. **L1 / R1** load the previous / next patch.
 - **B** or **SELECT** goes back.
 
+### Modular: the Temps Utile bridge
+
+[`tu-bridge/`](tu-bridge/README.md) is a firmware for the Temps Utile Eurorack module that makes it BrickCollider's modular interface over USB MIDI:
+- tracks 1–3 become gates and track 4 becomes triggers;
+- one track's notes, including the microtonal pitch bend, become a 1V/oct CV;
+- the MIDI clock comes out divided.
+
+It also works the other way: a clock into TR1 drives BrickCollider's EXT clock, and TR2 starts and stops it. It hasn't been tested on hardware yet.
+
 ## Patches
 
 Fifteen original patches are included. All use core UGens only, so there are no extra plugins and no sample files. Most draw pitches from a shared palette in the current tuning.
@@ -224,9 +233,11 @@ tools/oscsend.c           minimal OSC sender (the Brick has no python)
 tools/mksynthdef.py       writes binary SynthDefs without sclang
 scripts/deploy.sh         Mac: download the CI build and adb push it
 scripts/push-synth.sh     Mac: push a patch source; the Brick compiles and hot-swaps it
+scripts/flash-tu.sh       Mac: flash the Temps Utile with the tu-bridge firmware from CI
 scripts/bundle-debian.sh  CI: collect scsynth, jackd, sclang, plugins and the libs the Brick lacks
 scripts/check-abi.sh      CI: fail if anything needs glibc > 2.33 or GLIBCXX > 3.4.28
 docs/                     hardware and audio investigation reports
+tu-bridge/                Temps Utile firmware: USB MIDI <-> gates, CV and clock for the modular
 ```
 
 ## Notes

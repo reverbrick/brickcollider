@@ -148,3 +148,37 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: BrickCollider-*.zip
+
+  # Temps Utile firmware with the BrickBridge USB MIDI app (tu-bridge/README.md)
+  tu-bridge:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Logic tests (PC)
+        run: |
+          g++ -std=c++11 -Wall -Wextra -I tu-bridge/firmware tu-bridge/test/test_logic.cpp -o test_logic
+          ./test_logic
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-teensy-4.12.0-v1
+
+      - name: Build firmware (PlatformIO, teensy@4.12.0)
+        run: |
+          pip install --user platformio
+          ~/.local/bin/pio run -d tu-bridge
+          mkdir -p tu-out
+          cp tu-bridge/.pio/build/teensy31/firmware.hex tu-out/brickbridge-tu.hex
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brickbridge-tu
+          path: tu-out/
+          retention-days: 30
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: tu-out/brickbridge-tu.hex
