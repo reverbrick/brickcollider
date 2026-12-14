@@ -31,7 +31,9 @@
 //! Pieces: when the PicoCalc terminal (picoterm) is installed, the PATCHES list also
 //! shows its pieces (/mnt/SDCARD/picoterm/pieces/*.txt) after the patches, with
 //! their text in the panel. A sends /picoterm/open NAME to picoterm's sclang (UDP
-//! 57130), which opens the piece on the PicoCalc; the patch keeps playing.
+//! 57130), which opens the piece on the PicoCalc, and loads the bc_picoterm patch:
+//! picoterm's tracks then play through it, and its knob pages (SOUND, MIX, FX) shape
+//! them. Without bc_picoterm, the playing patch stays.
 //!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
@@ -220,6 +222,7 @@ impl Builds {
 const PIECES_DIR: &str = "/mnt/SDCARD/picoterm/pieces";
 const PIECE_OPEN: &str = "/tmp/picoterm/piece"; // the piece open on the calc
 const PICOTERM_PORT: u16 = 57130;
+const PIECE_PATCH: &str = "bc_picoterm"; // the patch that mixes picoterm's tracks
 
 fn piece_names() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(PIECES_DIR).map(|d| d.flatten()
@@ -1279,21 +1282,28 @@ fn main() {
                         }
                         _ => {}
                     }
-                    // a piece: open it on the PicoCalc, stay on the list
+                    // a piece: open it on the PicoCalc, and load bc_picoterm (the mixer that
+                    // shows the piece's sound on the knobs) unless it's playing already;
+                    // then close PROGRAMS so the knob pages show
+                    let mut piece_open = false;
                     if let Some(p) = patch.as_deref().and_then(|d| d.strip_prefix("piece:")).map(str::to_string) {
-                        patch = None;
                         open_piece(&p);
                         let _ = std::fs::write(PIECE_OPEN, &p); // tag it now; picoterm writes the same
-                        let def = s.def.clone();
-                        if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, false); }
-                        full = false;
+                        let has_mixer = s.view.as_ref().is_some_and(|v| v.names.iter().any(|d| d == PIECE_PATCH));
+                        patch = (has_mixer && s.def != PIECE_PATCH).then(|| PIECE_PATCH.to_string());
+                        piece_open = has_mixer;
+                        if !has_mixer {
+                            let def = s.def.clone();
+                            if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, false); }
+                            full = false;
+                        }
                     }
                     // a patch whose source is new, changed or failed: compile it first, load when done
                     if let Some(d) = patch.take() {
                         let st = compile::status(&s.builds.dirs, &d);
                         let needs = st == compile::Status::New || st == compile::Status::Changed || s.builds.failure(&d).is_some();
                         if needs && s.builds.dirs.can_compile() {
-                            if s.builds.compiling.as_deref() == Some(d.as_str()) || s.builds.start(&d, &tx) { s.builds.then_load = Some((d, code == input::BTN_A)); }
+                            if s.builds.compiling.as_deref() == Some(d.as_str()) || s.builds.start(&d, &tx) { s.builds.then_load = Some((d, code == input::BTN_A && !piece_open)); }
                             else { println!("busy compiling {}", s.builds.compiling.as_deref().unwrap_or("")); }
                             let def = s.def.clone();
                             if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, false); }
@@ -1304,9 +1314,10 @@ fn main() {
                     if let Some(d) = patch {
                         let ok = load_patch(&mut s, &d, &progs, &synthdefs, &mut node, &send, spawn, Instant::now());
                         if ok { watched = watch_key(&synthdefs, &s.def); save_system(&s, &progs); }
-                        if ok && code == input::BTN_A { s.view = Some(ProgView::new(&s, &progs, &synthdefs, false)); } // A: show its sets
+                        if ok && code == input::BTN_A && !piece_open { s.view = Some(ProgView::new(&s, &progs, &synthdefs, false)); } // A: show its sets
                         else { let def = s.def.clone(); if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, true); } full = false; }
                     }
+                    if piece_open { s.view = None; full = true; }
                     if let Some(t) = target {
                         if load_set(&mut s, t, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) { save_system(&s, &progs); }
                         s.view = Some(ProgView { sel: t, ..ProgView::new(&s, &progs, &synthdefs, false) });

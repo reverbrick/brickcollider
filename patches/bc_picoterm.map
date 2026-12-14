@@ -1,0 +1,25 @@
+# bc_picoterm layout: the mixer and sound controls for picoterm's mini tracks
+# (the PicoCalc terminal). Three pages (L1/R1 switch pages).
+# The tracks play in groups, one bus each: DRUMS (d1..d9, synths and samples),
+# BASS, LEAD, PAD, PLUCK, BELL. The patch makes no sound of its own.
+
+@page SOUND
+# CUT and REL: centre = as written in the piece, left/right = down/up
+# (cut +-3 octaves, release /4..x4); RES adds to the line's resonance.
+# DRUM TUNE (+-1 octave) and DECAY act on synth drums and samples alike.
+bass_cut bass_res bass_rel bass_drive
+lead_cut lead_res lead_rel lead_drive
+pad_cut pad_res pad_rel pad_width
+drum_tune drum_decay drum_tone drum_drive
+
+@page MIX
+# levels per group; FX = send to the delay and reverb
+drums bass lead pad
+pluck bell amp filter
+drums_fx bass_fx lead_fx pad_fx
+pluck_fx bell_fx pluck_rel bell_rel
+
+@page FX
+# the delay follows picoterm's tempo: TIME is a fraction of the bar
+delay_time:16TH/8TH/D8TH/4TH/D4TH/HALF delay_fb delay_tone delay_mix
+rev_size rev_damp reverb low_cut
