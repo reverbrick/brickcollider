@@ -229,6 +229,15 @@ scripts/check-abi.sh      CI: fail if anything needs glibc > 2.33 or GLIBCXX > 3
 docs/                     hardware and audio investigation reports
 ```
 
+## Add-on: PicoCalc sclang terminal
+
+If `/mnt/SDCARD/picoterm/picoterm.sh` exists, the Tools launcher starts it in
+the background once the audio runs, and stops it when BrickCollider quits. It's
+a sclang REPL for a ClockworkPi PicoCalc plugged into the Brick's second USB
+port, from the separate `picocalc-sclang-terminal` repo. Its synths play in
+their own group ahead of `bc_master`, and its stop-all leaves the patch alone.
+Without that file, nothing changes.
+
 ## Notes
 
 - **Development history.**
