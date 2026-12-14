@@ -238,6 +238,13 @@ port, from the separate `picocalc-sclang-terminal` repo. Its synths play in
 their own group ahead of `bc_master`, and its stop-all leaves the patch alone.
 Without that file, nothing changes.
 
+Its pieces (`/mnt/SDCARD/picoterm/pieces/*.txt`) are listed in PROGRAMS →
+PATCHES after the patches, marked PIECE, with their text in the panel. A sends
+`/picoterm/open NAME` to picoterm's sclang (UDP 57130) and the piece opens on
+the PicoCalc, where its lines can be fired one by one, by paragraph or all at
+once. The running patch keeps playing. The piece open on the calc is tagged
+ON CALC. L1/R1 skip pieces.
+
 ## Notes
 
 - **Development history.**

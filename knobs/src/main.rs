@@ -28,6 +28,11 @@
 //!            previous/next slot.
 //! B or SELECT goes back. bcknobs starts in the last used patch and set.
 //!
+//! Pieces: when the PicoCalc terminal (picoterm) is installed, the PATCHES list also
+//! shows its pieces (/mnt/SDCARD/picoterm/pieces/*.txt) after the patches, with
+//! their text in the panel. A sends /picoterm/open NAME to picoterm's sclang (UDP
+//! 57130), which opens the piece on the PicoCalc; the patch keeps playing.
+//!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
 //! scsynth and swaps the running synth in one bundle (new node after the old one, old
@@ -170,7 +175,8 @@ impl ProgView {
         let sets = programs::sets(progs, &s.def);
         let sel = s.program.unwrap_or(0);
         let (list, names) = if patches {
-            let names = compile::names(&s.builds.dirs);
+            let mut names = compile::names(&s.builds.dirs);
+            names.extend(piece_names());
             let items = names.iter().map(|d| patch_item(progs, d, &s.def, &s.builds)).collect();
             let i = names.iter().position(|d| *d == s.def).unwrap_or(0);
             (Some(browser::List::new(items, i, 768 - HEADER_H)), names)
@@ -210,10 +216,38 @@ impl Builds {
     }
 }
 
+/// picoterm's pieces, listed after the patches as "piece:NAME".
+const PIECES_DIR: &str = "/mnt/SDCARD/picoterm/pieces";
+const PIECE_OPEN: &str = "/tmp/picoterm/piece"; // the piece open on the calc
+const PICOTERM_PORT: u16 = 57130;
+
+fn piece_names() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(PIECES_DIR).map(|d| d.flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".txt")).map(|n| format!("piece:{n}")))
+        .collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn piece_item(name: &str) -> browser::Item {
+    let open = std::fs::read_to_string(PIECE_OPEN).is_ok_and(|p| p.trim() == name);
+    browser::Item { label: name.to_uppercase(), note: "PIECE".into(), tag: open.then(|| ("ON CALC".to_string(), GREEN)) }
+}
+
+/// Ask picoterm to open a piece on the PicoCalc.
+fn open_piece(name: &str) {
+    let m = osc::msg("/picoterm/open", &[Arg::S(name)]);
+    match std::net::UdpSocket::bind("127.0.0.1:0").and_then(|u| u.send_to(&m, ("127.0.0.1", PICOTERM_PORT))) {
+        Ok(_) => println!("piece {name} -> picoterm"),
+        Err(e) => eprintln!("piece {name}: {e}"),
+    }
+}
+
 /// "bc_perf" -> "PERF".
 fn pretty(def: &str) -> String { def.strip_prefix("bc_").unwrap_or(def).to_uppercase() }
 
 fn patch_item(progs: &Path, def: &str, playing: &str, b: &Builds) -> browser::Item {
+    if let Some(p) = def.strip_prefix("piece:") { return piece_item(p); }
     let n = programs::sets(progs, def).iter().filter(|&&x| x).count();
     let note = match n { 0 => String::new(), 1 => "1 SET".into(), n => format!("{n} SETS") };
     let tag = if b.compiling.as_deref() == Some(def) { Some(("COMPILING", CYAN)) }
@@ -545,6 +579,7 @@ fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Pat
         fb.text(x, HEADER_H + 24, 3, DIM, "NO PATCHES");
         return;
     };
+    if let Some(p) = def.strip_prefix("piece:") { draw_piece_panel(fb, x, w, p); return; }
     let mut y = HEADER_H + 24;
     let name: String = pretty(def).chars().take(w / 30).collect();
     fb.text(x, y, 5, VALUE, &name);
@@ -599,6 +634,28 @@ fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Pat
     }
     let mut y = fb.h - 4 * 28 - 16;
     for line in ["D-PAD / KNOB 1  PICK", "A  LOAD    X  SETS", "L1 R1  PREV / NEXT", "B  CLOSE"] {
+        fb.text(x, y, 2, DIM, line);
+        y += 28;
+    }
+}
+
+/// The panel for a picoterm piece: its name and the start of its text.
+fn draw_piece_panel(fb: &mut fb::Fb, x: usize, w: usize, name: &str) {
+    fb.rect(browser::LIST_W, HEADER_H, fb.w - browser::LIST_W, fb.h - HEADER_H, BG);
+    let mut y = HEADER_H + 24;
+    fb.text(x, y, 5, VALUE, &name.to_uppercase().chars().take(w / 30).collect::<String>());
+    y += 48;
+    fb.text(x, y, 2, DIM, "PICOCALC PIECE");
+    y += 40;
+    let text = std::fs::read_to_string(format!("{PIECES_DIR}/{name}.txt")).unwrap_or_default();
+    let rows = (fb.h - 3 * 28 - 24 - y) / 24;
+    for line in text.lines().take(rows) {
+        let col = if line.starts_with("//") { DIM } else if line.starts_with("scene ") { YELLOW } else { NAME };
+        fb.text(x, y, 2, col, &line.chars().take(w / 12).collect::<String>());
+        y += 24;
+    }
+    let mut y = fb.h - 3 * 28 - 16;
+    for line in ["A  OPEN ON THE PICOCALC", "D-PAD / KNOB 1  PICK", "B  CLOSE"] {
         fb.text(x, y, 2, DIM, line);
         y += 28;
     }
@@ -1195,7 +1252,7 @@ fn main() {
                             }
                         }
                         input::BTN_L1 | input::BTN_R1 if down && on_patches => { // the previous / next patch, staying on the list
-                            let names = s.view.as_ref().map(|v| v.names.clone()).unwrap_or_default();
+                            let names: Vec<String> = s.view.as_ref().map(|v| v.names.iter().filter(|d| !d.starts_with("piece:")).cloned().collect()).unwrap_or_default();
                             if !names.is_empty() {
                                 let m = names.len();
                                 let i = names.iter().position(|d| *d == s.def).unwrap_or(0);
@@ -1221,6 +1278,15 @@ fn main() {
                             }
                         }
                         _ => {}
+                    }
+                    // a piece: open it on the PicoCalc, stay on the list
+                    if let Some(p) = patch.as_deref().and_then(|d| d.strip_prefix("piece:")).map(str::to_string) {
+                        patch = None;
+                        open_piece(&p);
+                        let _ = std::fs::write(PIECE_OPEN, &p); // tag it now; picoterm writes the same
+                        let def = s.def.clone();
+                        if let Some(v) = s.view.as_mut() { v.retag(&progs, &def, &s.builds, false); }
+                        full = false;
                     }
                     // a patch whose source is new, changed or failed: compile it first, load when done
                     if let Some(d) = patch.take() {
@@ -1480,7 +1546,11 @@ fn main() {
                     if let Some(v) = s.view.as_ref() {
                         if !drew && v.list.as_ref().is_some_and(|l| l.panel_dirty) && now.duration_since(v.moved) >= PANEL_DELAY {
                             draw_patch_panel(f, v, &progs, &synthdefs, &s.builds);
-                            if let Some(v) = s.view.as_mut() { v.panel_drawn = true; if let Some(l) = v.list.as_mut() { l.panel_dirty = false; } }
+                            // a piece panel covers the key hints: the next panel draws in full
+                            if let Some(v) = s.view.as_mut() {
+                                v.panel_drawn = !v.list.as_ref().and_then(|l| v.names.get(l.sel)).is_some_and(|d| d.starts_with("piece:"));
+                                if let Some(l) = v.list.as_mut() { l.panel_dirty = false; }
+                            }
                         }
                     }
                     f.flush();
