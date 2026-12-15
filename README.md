@@ -243,6 +243,14 @@ PATCHES after the patches, marked PIECE, with their text in the panel. A sends
 `/picoterm/open NAME` to picoterm's sclang (UDP 57130) and the piece opens on
 the PicoCalc, where its lines can be fired one by one, by paragraph or all at
 once. The piece open on the calc is tagged ON CALC. L1/R1 skip pieces.
+Strudel scores (`*.strudel`, marked SCORE) are listed the same way; picoterm
+plays them with rustel, through scsynth's two inputs, so LEVEL, the limiter and
+REC apply to them.
+
+While a score with sliders plays (`.lpf(slider(800, 100, 4000, 10))`), they are on
+a SCORE page after SYS, each with its own range and steps. The page comes up when
+the score starts; from the first page, L1 goes to it. Score sliders aren't stored
+in sets, and MOD can't target them.
 
 Opening a piece also loads `bc_picoterm`, the patch for pieces, and returns to
 the knob pages. While it's loaded, picoterm's tracks play through it instead of
