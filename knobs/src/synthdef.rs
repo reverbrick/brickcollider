@@ -52,7 +52,7 @@ pub struct ButtonMap { pub n: usize, pub name: String, pub mode: Mode, pub defau
 /// `:exp:0.01:5` an exponential range (lo * (hi/lo)^v), `:bi` -1..+1.
 /// `Dest` (MOD page only): the name of one of the patch's parameters, or OFF.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hint { Value, Step, Scale, Slot, Enum(Vec<String>), Int(i32, i32), Exp(f32, f32), Bi, Dest }
+pub enum Hint { Value, Step, Scale, Slot, Enum(Vec<String>), Int(i32, i32), Exp(f32, f32), Bi, Dest, Real(f64, f64, f64) }
 
 impl Hint {
     pub fn parse(h: &str) -> Hint {
@@ -76,6 +76,20 @@ impl Hint {
                 Hint::Value
             }
         }
+    }
+    /// Real(lo, hi, step), a score's slider: the value at a knob position, on its steps.
+    pub fn real(v: f32, lo: f64, hi: f64, step: f64) -> f64 {
+        let x = lo + v.clamp(0.0, 1.0) as f64 * (hi - lo);
+        if step > 0.0 { (lo + ((x - lo) / step).round() * step).clamp(lo, hi) } else { x }
+    }
+    /// ... as a score writes it: no more decimals than the step needs, "1.0" if it has any.
+    pub fn real_text(v: f32, lo: f64, hi: f64, step: f64) -> String {
+        let decimals = |x: f64| (0..6).find(|&d| { let y = x * 10f64.powi(d); (y - y.round()).abs() < 1e-6 }).unwrap_or(6) as usize;
+        let d = if step > 0.0 { decimals(step).max(decimals(lo)) } else { 3 };
+        let t = format!("{:.d$}", Hint::real(v, lo, hi, step));
+        if d < 2 { return t; }
+        let t = t.trim_end_matches('0');
+        if t.ends_with('.') { format!("{t}0") } else { t.to_string() }
     }
     /// Exponential range value.
     pub fn exp(v: f32, lo: f32, hi: f32) -> f32 { lo * (hi / lo).powf(v.clamp(0.0, 1.0)) }

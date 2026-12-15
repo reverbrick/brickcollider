@@ -35,6 +35,12 @@
 //! picoterm's tracks then play through it, and its knob pages (SOUND, MIX, FX) shape
 //! them. Without bc_picoterm, the playing patch stays.
 //!
+//! Strudel scores (*.strudel in the same folder) are listed too; picoterm plays them
+//! with rustel. While a score with `slider(value, min, max)`s plays, picoterm lists
+//! them in /tmp/picoterm/sliders, and bcknobs shows them on a SCORE page after SYS (L1
+//! from the first page), each with the score's own range and steps. A move is sent back
+//! as /picoterm/slider SERIAL INDEX VALUE.
+//!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
 //! scsynth and swaps the running synth in one bundle (new node after the old one, old
@@ -115,6 +121,7 @@ struct Param {
     dirty: bool,
     last_sent: Instant,
     sent: f32,      // last value sent (with modulation)
+    score: Option<usize>, // a slider of the score picoterm plays: its index there
 }
 
 fn find<'a>(v: &'a [(String, f32)], name: &str) -> Option<f32> { v.iter().find(|(n, _)| n == name).map(|(_, x)| *x) }
@@ -124,7 +131,7 @@ fn find<'a>(v: &'a [(String, f32)], name: &str) -> Option<f32> { v.iter().find(|
 fn build_params(layout: Vec<Option<synthdef::KnobMap>>, carry: &[(String, f32)], now: Instant) -> Vec<Option<Param>> {
     let mk = |name: String, default: f32, hint: Hint, local: bool| {
         let value = find(carry, &name).unwrap_or(default);
-        Some(Param { name, value, default, hint, local, dirty: false, last_sent: now, sent: value })
+        Some(Param { name, value, default, hint, local, dirty: false, last_sent: now, sent: value, score: None })
     };
     let mut v: Vec<Option<Param>> = layout.into_iter().map(|k| k.and_then(|k| mk(k.name, k.default, k.hint, false))).collect();
     while v.len() % 16 != 0 { v.push(None); }
@@ -224,9 +231,34 @@ const PIECE_OPEN: &str = "/tmp/picoterm/piece"; // the piece open on the calc
 const PICOTERM_PORT: u16 = 57130;
 const PIECE_PATCH: &str = "bc_picoterm"; // the patch that mixes picoterm's tracks
 
+/// The sliders of the playing score, written by picoterm: a serial number, a line
+/// "value min max step name" for each, and "end".
+const SLIDERS: &str = "/tmp/picoterm/sliders";
+const SCORE_SEND_INTERVAL: Duration = Duration::from_millis(30);
+
+fn parse_sliders(text: &str, now: Instant) -> Option<(i32, Vec<Option<Param>>)> {
+    let mut lines = text.lines();
+    let serial = lines.next()?.trim().parse().ok()?;
+    let mut v = vec![];
+    loop {
+        let l = lines.next()?; // no "end" yet: half written
+        if l == "end" { break; }
+        let mut f = l.splitn(5, ' ');
+        let mut num = || f.next()?.parse::<f64>().ok();
+        let (x, lo, hi, step) = (num()?, num()?, num()?, num()?);
+        let name = f.next()?.to_string();
+        let value = if hi > lo { (((x - lo) / (hi - lo)) as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let i = v.len();
+        v.push(Some(Param { name, value, default: value, hint: Hint::Real(lo, hi, step), local: true, dirty: false, last_sent: now, sent: value, score: Some(i) }));
+    }
+    if v.is_empty() { return None; }
+    while v.len() % 16 != 0 { v.push(None); }
+    Some((serial, v))
+}
+
 fn piece_names() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(PIECES_DIR).map(|d| d.flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".txt")).map(|n| format!("piece:{n}")))
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".txt").or(Some(n).filter(|n| n.ends_with(".strudel")))).map(|n| format!("piece:{n}")))
         .collect()).unwrap_or_default();
     v.sort();
     v
@@ -234,7 +266,8 @@ fn piece_names() -> Vec<String> {
 
 fn piece_item(name: &str) -> browser::Item {
     let open = std::fs::read_to_string(PIECE_OPEN).is_ok_and(|p| p.trim() == name);
-    browser::Item { label: name.to_uppercase(), note: "PIECE".into(), tag: open.then(|| ("ON CALC".to_string(), GREEN)) }
+    let score = name.strip_suffix(".strudel");
+    browser::Item { label: score.unwrap_or(name).to_uppercase(), note: if score.is_some() { "SCORE" } else { "PIECE" }.into(), tag: open.then(|| ("ON CALC".to_string(), GREEN)) }
 }
 
 /// Ask picoterm to open a piece on the PicoCalc.
@@ -290,6 +323,7 @@ struct State {
     vol_shown: Option<Instant>, // volume buttons pressed: show VOL in the header for a while
     hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
     builds: Builds,
+    score: i32, // serial number of the score sliders shown
     focus: Option<usize>, // the cell the d-pad cursor is on (shown once the d-pad is used)
 }
 
@@ -349,6 +383,7 @@ impl State {
             Hint::Int(lo, hi) => format!("{}", lo + (v.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32),
             Hint::Exp(lo, hi) => fmt_sig(Hint::exp(v, *lo, *hi)),
             Hint::Bi => format!("{:+.2}", v * 2.0 - 1.0),
+            Hint::Real(lo, hi, step) => Hint::real_text(v, *lo, *hi, *step),
             Hint::Dest => self.dest(v).and_then(|i| self.params[i].as_ref()).map_or("OFF".into(), |q| q.name.to_uppercase()),
         }
     }
@@ -357,6 +392,11 @@ impl State {
     /// the next choice; other values by 2% (`fine`, X held: 0.2%).
     fn pad_value(&self, slot: usize, dir: f32, fine: bool) -> Option<f32> {
         let p = self.params.get(slot)?.as_ref()?;
+        if let Hint::Real(lo, hi, step) = p.hint { // at least one of the slider's own steps
+            let d = step.max((hi - lo) * if fine { 0.002 } else { 0.02 });
+            let v = ((Hint::real(p.value, lo, hi, step) + dir as f64 * d - lo) / (hi - lo)) as f32;
+            return Some(((Hint::real(v, lo, hi, step) - lo) / (hi - lo)) as f32);
+        }
         let discrete = matches!(p.hint, Hint::Enum(_) | Hint::Int(..) | Hint::Dest | Hint::Scale | Hint::Step | Hint::Slot);
         if !discrete { return Some((p.value + dir * if fine { 0.002 } else { 0.02 }).clamp(0.0, 1.0)); }
         let at = |v: f32| self.label_v(&p.hint, v);
@@ -373,7 +413,7 @@ impl State {
     /// The current sound as a program: knob values (MOD page included, SYS not) and
     /// toggle buttons except play.
     fn snapshot(&self) -> programs::Program {
-        let mut values: Vec<(String, f32)> = self.params.iter().flatten().filter(|p| !p.name.starts_with("sys_")).map(|p| (p.name.clone(), p.value)).collect();
+        let mut values: Vec<(String, f32)> = self.params.iter().flatten().filter(|p| !p.name.starts_with("sys_") && p.score.is_none()).map(|p| (p.name.clone(), p.value)).collect();
         for b in self.buttons.iter().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
             values.push((b.map.name.clone(), b.on as i32 as f32));
         }
@@ -381,9 +421,42 @@ impl State {
     }
     /// Every value by name, buttons included: what a reload or morph starts from.
     fn carry(&self) -> Vec<(String, f32)> {
-        let mut v: Vec<(String, f32)> = self.params.iter().flatten().map(|p| (p.name.clone(), p.value)).collect();
+        let mut v: Vec<(String, f32)> = self.params.iter().flatten().filter(|p| p.score.is_none()).map(|p| (p.name.clone(), p.value)).collect();
         for b in self.buttons.iter().filter(|b| b.map.mode == Mode::Toggle) { v.push((b.map.name.clone(), b.on as i32 as f32)); }
         v
+    }
+    /// The first score page (= the number of pages if there are none).
+    fn score_page(&self) -> usize { self.params.iter().position(|p| p.as_ref().is_some_and(|p| p.score.is_some())).unwrap_or(self.params.len()) / 16 }
+    /// Take the score pages off the end, or put them back.
+    fn take_score(&mut self) -> Vec<Option<Param>> {
+        let n = self.score_page();
+        self.titles.truncate(n);
+        self.params.split_off((n * 16).min(self.params.len()))
+    }
+    fn put_score(&mut self, v: Vec<Option<Param>>) {
+        self.titles.resize(self.params.len().div_ceil(16), None);
+        self.titles.extend(v.chunks(16).map(|_| Some("SCORE".to_string())));
+        self.params.extend(v);
+        self.offs = vec![0.0; self.params.len()];
+        self.pages = self.params.len().div_ceil(16).max(1);
+    }
+    /// Another score plays (or none): show its sliders. The first time they appear their
+    /// page comes up, and it goes back to the first page when they are gone.
+    fn set_score(&mut self, new: Option<(i32, Vec<Option<Param>>)>) {
+        let old = self.take_score();
+        let first = self.score_page();
+        let on_score = self.page >= first;
+        let (serial, v) = new.unwrap_or_default();
+        self.score = serial;
+        let same = |k: usize, at: usize| match (old.get(at + k), v.get(at + k)) {
+            (Some(Some(a)), Some(Some(b))) => a.name == b.name && a.hint == b.hint && self.label(a) == self.label(b), _ => false };
+        // a knob keeps its slider if the new score has it there with the same value
+        if on_score { let at = (self.page - first) * 16; let keep: Vec<bool> = (0..16).map(|k| same(k, at)).collect();
+            for (kn, keep) in self.knobs.iter_mut().zip(keep) { if !keep { kn.picked = false; } } }
+        let appeared = old.is_empty() && !v.is_empty();
+        self.put_score(v);
+        if appeared { self.page = first; self.unpick(); }
+        else if self.page >= self.pages { self.page = if on_score && self.pages > first { first } else { 0 }; self.unpick(); }
     }
     fn slot(&self, k: usize) -> usize { self.page * 16 + k }
     fn param(&self, k: usize) -> Option<&Param> { self.params.get(self.slot(k)).and_then(|p| p.as_ref()) }
@@ -646,11 +719,12 @@ fn draw_patch_panel(fb: &mut fb::Fb, v: &ProgView, progs: &Path, synthdefs: &Pat
 fn draw_piece_panel(fb: &mut fb::Fb, x: usize, w: usize, name: &str) {
     fb.rect(browser::LIST_W, HEADER_H, fb.w - browser::LIST_W, fb.h - HEADER_H, BG);
     let mut y = HEADER_H + 24;
-    fb.text(x, y, 5, VALUE, &name.to_uppercase().chars().take(w / 30).collect::<String>());
+    let score = name.strip_suffix(".strudel");
+    fb.text(x, y, 5, VALUE, &score.unwrap_or(name).to_uppercase().chars().take(w / 30).collect::<String>());
     y += 48;
-    fb.text(x, y, 2, DIM, "PICOCALC PIECE");
+    fb.text(x, y, 2, DIM, if score.is_some() { "STRUDEL SCORE" } else { "PICOCALC PIECE" });
     y += 40;
-    let text = std::fs::read_to_string(format!("{PIECES_DIR}/{name}.txt")).unwrap_or_default();
+    let text = std::fs::read_to_string(if score.is_some() { format!("{PIECES_DIR}/{name}") } else { format!("{PIECES_DIR}/{name}.txt") }).unwrap_or_default();
     let rows = (fb.h - 3 * 28 - 24 - y) / 24;
     for line in text.lines().take(rows) {
         let col = if line.starts_with("//") { DIM } else if line.starts_with("scene ") { YELLOW } else { NAME };
@@ -751,6 +825,8 @@ fn param_changed(s: &State, slot: usize, spawn: bool, node: i32, send: &dyn Fn(V
 /// in one bundle as the /d_load completion). Values come from `carry` by name.
 fn swap(s: &mut State, dir: &Path, name: &str, carry: &[(String, f32)], node: &mut i32, send: &dyn Fn(Vec<u8>), now: Instant) -> Result<(), String> {
     let (sd, layout) = synthdef::load(dir, name)?;
+    let score = s.take_score();
+    let on_score = s.page.checked_sub(s.params.len() / 16);
     let old_names: Vec<Option<String>> = s.params.iter().map(|p| p.as_ref().map(|p| p.name.clone())).collect();
     let patch_pages = layout.knobs.len().div_ceil(16);
     s.params = build_params(layout.knobs, carry, now);
@@ -761,11 +837,12 @@ fn swap(s: &mut State, dir: &Path, name: &str, carry: &[(String, f32)], node: &m
         if let Some(v) = find(carry, &b.map.name) { b.on = v > 0.5; }
     }
     s.def = sd.name.clone();
-    s.pages = s.params.len().div_ceil(16).max(1);
-    s.page = s.page.min(s.pages - 1);
+    let first = s.params.len() / 16;
+    s.put_score(score);
+    s.page = on_score.map_or(s.page, |i| first + i).min(s.pages - 1);
     for k in 0..16 { // a knob keeps control only if its slot shows the same control
         let slot = s.slot(k);
-        let same = old_names.get(slot).cloned().flatten() == s.params.get(slot).and_then(|p| p.as_ref()).map(|p| p.name.clone());
+        let same = on_score.is_some() || old_names.get(slot).cloned().flatten() == s.params.get(slot).and_then(|p| p.as_ref()).map(|p| p.name.clone());
         if !same { s.knobs[k].picked = false; }
     }
     let new_node = if *node == 3000 { 3001 } else { 3000 };
@@ -780,7 +857,7 @@ fn swap(s: &mut State, dir: &Path, name: &str, carry: &[(String, f32)], node: &m
 
 /// Set values by name; toggles too (sent at once). Knob values go out with the next send pass.
 fn apply_values(s: &mut State, values: &[(String, f32)], node: i32, send: &dyn Fn(Vec<u8>)) {
-    for p in s.params.iter_mut().flatten().filter(|p| !p.name.starts_with("sys_")) {
+    for p in s.params.iter_mut().flatten().filter(|p| !p.name.starts_with("sys_") && p.score.is_none()) {
         if let Some(v) = find(values, &p.name) { if v != p.value { p.value = v; p.dirty = true; } }
     }
     for b in s.buttons.iter_mut().filter(|b| b.map.mode == Mode::Toggle && b.map.name != "play") {
@@ -951,7 +1028,7 @@ fn main() {
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
         view: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
-        focus: None,
+        focus: None, score: 0,
         builds: Builds { dirs: compile::Dirs::new(&bundle, &synthdefs), compiling: None, then_load: None, failed: HashMap::new() },
     };
     s.program = start_set;
@@ -1043,6 +1120,8 @@ fn main() {
     let mut clock_running = false;
     let mut note_offs: Vec<(Instant, u8, u8)> = Vec::new();
     let mut last_status = Instant::now();
+    let mut last_sliders = Instant::now();
+    let mut sliders_text = String::new(); // the sliders file as last read
     let mut pending: Vec<(usize, f32)> = Vec::new();
     // watchdog: ask scsynth about our node every second; if it's gone, start it again
     let mut last_query = Instant::now();
@@ -1501,6 +1580,17 @@ fn main() {
         // send changed values (knob value + modulation)
         for (i, p) in s.params.iter_mut().enumerate() {
             let Some(p) = p.as_mut() else { continue };
+            if let (Some(i), Hint::Real(lo, hi, step)) = (p.score, &p.hint) {
+                if p.dirty && now.duration_since(p.last_sent) >= SCORE_SEND_INTERVAL {
+                    let t = Hint::real_text(p.value, *lo, *hi, *step);
+                    if t != Hint::real_text(p.sent, *lo, *hi, *step) {
+                        let _ = sock.send_to(&osc::msg("/picoterm/slider", &[Arg::I(s.score), Arg::I(i as i32), Arg::S(&t)]), ("127.0.0.1", PICOTERM_PORT));
+                        p.last_sent = now;
+                    }
+                    p.dirty = false; p.sent = p.value;
+                }
+                continue;
+            }
             if p.local { p.dirty = false; continue; }
             let v = (p.value + s.offs[i]).clamp(0.0, 1.0);
             if (p.dirty || (v - p.sent).abs() > 0.0005) && now.duration_since(p.last_sent) >= SEND_INTERVAL {
@@ -1537,6 +1627,20 @@ fn main() {
                 match swap(&mut s, &synthdefs, &key.0, &carry, &mut node, &send, now) {
                     Err(e) => eprintln!("reload: {e}"),
                     Ok(()) => { if s.def != before { s.program = None; } if let Some(v) = s.view.as_mut() { if let Some(l) = v.list.as_mut() { l.redraw(); } } header_dirty = true; cells_dirty = [true; 16]; }
+                }
+            }
+        }
+        if now.duration_since(last_sliders) >= Duration::from_millis(100) {
+            last_sliders = now;
+            let text = std::fs::read_to_string(SLIDERS).unwrap_or_default();
+            if text != sliders_text {
+                let new = parse_sliders(&text, now);
+                if new.is_some() || text.is_empty() || text.ends_with("end\n") {
+                    println!("score sliders: {}", new.as_ref().map_or(0, |(_, v)| v.iter().flatten().count()));
+                    s.set_score(new);
+                    sliders_text = text;
+                    if s.view.is_none() { cells_dirty = [true; 16]; }
+                    header_dirty = true;
                 }
             }
         }
@@ -1593,7 +1697,7 @@ mod pad_tests {
         State {
             def: "t".into(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params, knobs: [Knob::default(); 16], buttons: vec![], page: 0,
             midi: None, music: synthdef::Music::default(), titles: vec![], step: None, seq: None, view: None, program: None, morph: None,
-            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None,
+            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None, score: 0,
             builds: Builds { dirs: compile::Dirs::new(&d, &d), compiling: None, then_load: None, failed: HashMap::new() },
         }
     }
@@ -1626,8 +1730,43 @@ mod pad_tests {
         s.fine = true;
         pad_edit(&mut s, input::DPAD_RIGHT, true);
         assert!((s.param(0).unwrap().value - 0.422).abs() < 1e-4);
+        s.fine = false;
         // B + A: back to the default
         assert_eq!(pad_reset(&mut s).1, Some(0));
         assert_eq!(s.param(0).unwrap().value, 0.5);
+    }
+    #[test] fn score_sliders() {
+        let mut s = state();
+        let now = Instant::now();
+        assert!(parse_sliders("1\n0.8 0 1 0.001 bd gain\n", now).is_none()); // half written
+        let two = "1\n0.8 0 1 0.001 bd gain\n800 100 4000 10 bass lpf\nend\n";
+        let pages = s.pages;
+        s.set_score(parse_sliders(two, now));
+        assert_eq!((s.pages, s.page, s.score), (pages + 1, pages, 1)); // its page comes up
+        assert_eq!(s.titles[pages].as_deref(), Some("SCORE"));
+        assert_eq!((label(&s, 0).as_str(), label(&s, 1).as_str()), ("0.8", "800"));
+        s.focus = Some(1);
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert_eq!(label(&s, 1), "880"); // 2% of the range, on a step of 10
+        s.fine = true;
+        pad_edit(&mut s, input::DPAD_RIGHT, true);
+        assert_eq!(label(&s, 1), "890");
+        for _ in 0..20 { s.fine = false; pad_edit(&mut s, input::DPAD_UP, true); }
+        assert_eq!(label(&s, 1), "4000");
+        // never part of a set, or of what a patch swap carries over
+        assert!(s.snapshot().values.iter().chain(&s.carry()).all(|(n, _)| !n.contains(' ')));
+        // the same slider with the same value keeps its knob
+        s.knobs[0].picked = true; s.knobs[1].picked = true;
+        s.set_score(parse_sliders("2\n0.8 0 1 0.001 bd gain\n900 100 4000 10 bass lpf\nend\n", now));
+        assert!(s.knobs[0].picked && !s.knobs[1].picked);
+        s.set_score(None);
+        assert_eq!((s.pages, s.page, s.titles.len()), (pages, 0, pages));
+    }
+    #[test] fn slider_text() {
+        assert_eq!(Hint::real_text(1.0, 0.0, 1.0, 0.001), "1.0");
+        assert_eq!(Hint::real_text(0.62, 0.0, 1.0, 0.001), "0.62");
+        assert_eq!(Hint::real_text(0.5, -12.0, 12.0, 1.0), "0");
+        assert_eq!(Hint::real_text(0.5, 0.0, 1.0, 0.1), "0.5");
+        assert_eq!(Hint::real_text(0.0, 0.5, 4.5, 1.0), "0.5");
     }
 }
