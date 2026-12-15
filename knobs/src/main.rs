@@ -39,7 +39,9 @@
 //! with rustel. While a score with `slider(value, min, max)`s plays, picoterm lists
 //! them in /tmp/picoterm/sliders, and bcknobs shows them on a SCORE page after SYS (L1
 //! from the first page), each with the score's own range and steps. A move is sent back
-//! as /picoterm/slider SERIAL INDEX VALUE.
+//! as /picoterm/slider SERIAL INDEX VALUE. bc_picoterm's own pages and MOD can't change a
+//! score, so they are skipped while one is open, unless mini tracks play too (picoterm
+//! then keeps the file /tmp/picoterm/minis).
 //!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
@@ -228,6 +230,7 @@ impl Builds {
 /// picoterm's pieces, listed after the patches as "piece:NAME".
 const PIECES_DIR: &str = "/mnt/SDCARD/picoterm/pieces";
 const PIECE_OPEN: &str = "/tmp/picoterm/piece"; // the piece open on the calc
+const MINIS: &str = "/tmp/picoterm/minis"; // exists while one of picoterm's mini tracks plays
 const PICOTERM_PORT: u16 = 57130;
 const PIECE_PATCH: &str = "bc_picoterm"; // the patch that mixes picoterm's tracks
 
@@ -324,6 +327,7 @@ struct State {
     hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
     builds: Builds,
     score: i32, // serial number of the score sliders shown
+    only_score: bool, // a score is open on the calc: the mixer's pages can't change it, skip them
     focus: Option<usize>, // the cell the d-pad cursor is on (shown once the d-pad is used)
 }
 
@@ -458,6 +462,25 @@ impl State {
         if appeared { self.page = first; self.unpick(); }
         else if self.page >= self.pages { self.page = if on_score && self.pages > first { first } else { 0 }; self.unpick(); }
     }
+    /// The pages to walk through: all, or with `only_score` SYS (the last page of the
+    /// patch) and the score's own.
+    fn shown_pages(&self) -> Vec<usize> {
+        let from = if self.only_score { self.score_page().saturating_sub(1) } else { 0 };
+        (from..self.pages).collect()
+    }
+    fn turn_page(&mut self, up: bool) {
+        let v = self.shown_pages();
+        let i = v.iter().position(|&p| p == self.page).unwrap_or(0);
+        self.page = v[if up { (i + 1) % v.len() } else { (i + v.len() - 1) % v.len() }];
+        self.unpick(); // keep raw: crossing still detectable
+    }
+    /// Never stay on a page that isn't shown: go to the score's first, or SYS without one.
+    fn leave_hidden(&mut self) -> bool {
+        if self.shown_pages().contains(&self.page) { return false; }
+        self.page = self.score_page().min(self.pages - 1);
+        self.unpick();
+        true
+    }
     fn slot(&self, k: usize) -> usize { self.page * 16 + k }
     fn param(&self, k: usize) -> Option<&Param> { self.params.get(self.slot(k)).and_then(|p| p.as_ref()) }
     fn unpick(&mut self) { for kn in self.knobs.iter_mut() { kn.picked = false; } }
@@ -575,7 +598,8 @@ fn draw_header(fb: &mut fb::Fb, s: &State, now: Instant) {
     let title = s.titles.get(s.page).cloned().flatten().unwrap_or_else(|| s.def.clone()).to_uppercase();
     let name: String = title.chars().take(8).collect();
     let w = fb.text(16, 14, 3, NAME, &name);
-    if s.pages > 1 { fb.text(16 + w + 6, 18, 2, DIM, &format!("{}/{}", s.page + 1, s.pages)); }
+    let shown = s.shown_pages();
+    if shown.len() > 1 { fb.text(16 + w + 6, 18, 2, DIM, &format!("{}/{}", shown.iter().position(|&p| p == s.page).unwrap_or(0) + 1, shown.len())); }
     for b in &s.buttons {
         let label: String = b.map.name.trim_start_matches("t_").chars().take(6).collect();
         let col = if !b.on { DIM } else if b.map.name == "play" { GREEN } else { CYAN };
@@ -1028,7 +1052,7 @@ fn main() {
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
         view: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
-        focus: None, score: 0,
+        focus: None, score: 0, only_score: false,
         builds: Builds { dirs: compile::Dirs::new(&bundle, &synthdefs), compiling: None, then_load: None, failed: HashMap::new() },
     };
     s.program = start_set;
@@ -1242,8 +1266,7 @@ fn main() {
                     if let Some(b) = b { combo = true; midi_ev.push(midi::Ev::Button(b, down)); continue; }
                     if (code == input::DPAD_LEFT || code == input::DPAD_RIGHT) && down && s.pages > 1 {
                         combo = true;
-                        s.page = if code == input::DPAD_RIGHT { (s.page + 1) % s.pages } else { (s.page + s.pages - 1) % s.pages };
-                        s.unpick();
+                        s.turn_page(code == input::DPAD_RIGHT);
                         header_dirty = true; cells_dirty = [true; 16];
                         continue;
                     }
@@ -1435,8 +1458,7 @@ fn main() {
                         midi_ev.push(midi::Ev::Button((n - 1) as u8, true)); midi_ev.push(midi::Ev::Button((n - 1) as u8, false));
                     }
                     input::BTN_L1 | input::BTN_R1 if down && s.pages > 1 => {
-                        s.page = if code == input::BTN_R1 { (s.page + 1) % s.pages } else { (s.page + s.pages - 1) % s.pages };
-                        s.unpick(); // keep raw: crossing still detectable
+                        s.turn_page(code == input::BTN_R1);
                         header_dirty = true; cells_dirty = [true; 16];
                     }
                     _ => {}
@@ -1643,6 +1665,11 @@ fn main() {
                     header_dirty = true;
                 }
             }
+            // the mixer's pages only shape mini tracks: skip them while a score is open alone
+            let only = s.def == PIECE_PATCH && !Path::new(MINIS).exists()
+                && std::fs::read_to_string(PIECE_OPEN).is_ok_and(|p| p.trim().ends_with(".strudel"));
+            if only != s.only_score { s.only_score = only; header_dirty = true; println!("mixer pages {}", if only { "hidden" } else { "shown" }); }
+            if s.leave_hidden() { header_dirty = true; if s.view.is_none() { cells_dirty = [true; 16]; } }
         }
         if let Some(f) = fbuf.as_mut() {
             if now.duration_since(last_draw) >= DRAW_INTERVAL {
@@ -1697,7 +1724,7 @@ mod pad_tests {
         State {
             def: "t".into(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params, knobs: [Knob::default(); 16], buttons: vec![], page: 0,
             midi: None, music: synthdef::Music::default(), titles: vec![], step: None, seq: None, view: None, program: None, morph: None,
-            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None, score: 0,
+            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None, score: 0, only_score: false,
             builds: Builds { dirs: compile::Dirs::new(&d, &d), compiling: None, then_load: None, failed: HashMap::new() },
         }
     }
@@ -1761,6 +1788,32 @@ mod pad_tests {
         assert!(s.knobs[0].picked && !s.knobs[1].picked);
         s.set_score(None);
         assert_eq!((s.pages, s.page, s.titles.len()), (pages, 0, pages));
+    }
+    #[test] fn mixer_pages_hidden() {
+        let mut s = state(); // one patch page, MOD, SYS
+        assert_eq!(s.shown_pages(), (0..s.pages).collect::<Vec<_>>());
+        let sys = s.pages - 1;
+        assert!(s.params[sys * 16].as_ref().unwrap().name.starts_with("sys_"));
+        s.only_score = true;
+        assert!(s.leave_hidden()); // no sliders yet: SYS
+        assert_eq!((s.page, s.shown_pages()), (sys, vec![sys]));
+        s.turn_page(true);
+        assert_eq!(s.page, sys);
+        s.set_score(parse_sliders("1\n0.8 0 1 0.001 bd gain\nend\n", Instant::now()));
+        assert_eq!((s.page, s.shown_pages()), (sys + 1, vec![sys, sys + 1])); // the score's page comes up
+        s.turn_page(true);
+        assert_eq!(s.page, sys);
+        s.turn_page(false);
+        assert_eq!(s.page, sys + 1);
+        s.page = 0; // a patch loaded with the sliders already there
+        assert!(s.leave_hidden());
+        assert_eq!(s.page, sys + 1);
+        s.set_score(None);
+        s.leave_hidden();
+        assert_eq!(s.page, sys);
+        s.only_score = false;
+        s.turn_page(true);
+        assert_eq!(s.page, 0);
     }
     #[test] fn slider_text() {
         assert_eq!(Hint::real_text(1.0, 0.0, 1.0, 0.001), "1.0");

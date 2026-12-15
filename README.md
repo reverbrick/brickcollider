@@ -250,7 +250,9 @@ REC apply to them.
 While a score with sliders plays (`.lpf(slider(800, 100, 4000, 10))`), they are on
 a SCORE page after SYS, each with its own range and steps. The page comes up when
 the score starts; from the first page, L1 goes to it. Score sliders aren't stored
-in sets, and MOD can't target them.
+in sets, and MOD can't target them. While a score is open, only SCORE and SYS
+are shown: the pages of `bc_picoterm` (below) and MOD can't change a score. They
+come back with a piece, or when mini tracks play along.
 
 Opening a piece also loads `bc_picoterm`, the patch for pieces, and returns to
 the knob pages. While it's loaded, picoterm's tracks play through it instead of
