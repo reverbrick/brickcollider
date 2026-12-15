@@ -50,8 +50,9 @@ start)
   daemon jackd "'$D/bin/jackd' -R -P 70 -t 2000 -d alsa -P hw:0,0 -r $R -p $P -n $N -o 2"
   i=0; while [ $i -lt 30 ] && ! grep -q "ALSA: use" "$RUN/jackd.log" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
   alive jackd || { echo "jackd failed:"; cat "$RUN/jackd.log"; restore_gov; exit 1; }
-  # two inputs, not connected to any hardware: rustel (picoterm's Strudel engine) plays into them
-  daemon scsynth "'$D/bin/scsynth' -u $PORT -B $BIND -i 2 -o 2 -R 0 -l 2 -U '$D/plugins'"
+  # eight inputs, not connected to any hardware: rustel (picoterm's Strudel engine) plays into
+  # them, a score's lanes in four stereo groups
+  daemon scsynth "'$D/bin/scsynth' -u $PORT -B $BIND -i 8 -o 2 -R 0 -l 2 -U '$D/plugins'"
   i=0; while [ $i -lt 50 ]; do "$OSC" -w 200 $PORT /status "" >/dev/null 2>&1 && break; i=$((i+1)); done
   alive scsynth || { echo "scsynth failed:"; cat "$RUN/scsynth.log"; restore_gov; exit 1; }
   "$OSC" $PORT /d_loadDir s "$D/synthdefs"; sleep 0.3

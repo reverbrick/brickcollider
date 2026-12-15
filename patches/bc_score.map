@@ -1,0 +1,19 @@
+# bc_score layout: the mixer for Strudel scores from picoterm (the PicoCalc terminal).
+# The lanes of the score play in four groups: KICK, BASS, SYNTH and PERC. It loads by
+# itself when a score is opened. The patch makes no sound of its own.
+
+@page GROUPS
+# level (0.7 = as written), FILT: left closes a low-pass, right opens a high-pass,
+# DRIVE, FX = send to the delay and reverb
+kick bass synth perc
+kick_filt:bi bass_filt:bi synth_filt:bi perc_filt:bi
+kick_drive bass_drive synth_drive perc_drive
+kick_fx bass_fx synth_fx perc_fx
+
+@page FX
+# DUCK: how far the kick pushes a group down, DUCK_TIME: how long it takes to come back;
+# the delay follows the tempo: TIME is a fraction of the bar
+bass_duck synth_duck perc_duck duck_time
+delay_time:16TH/8TH/D8TH/4TH/D4TH/HALF delay_fb delay_tone delay_mix
+rev_size rev_damp reverb low_cut
+amp filter

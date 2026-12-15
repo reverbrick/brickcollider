@@ -39,9 +39,11 @@
 //! with rustel. While a score with `slider(value, min, max)`s plays, picoterm lists
 //! them in /tmp/picoterm/sliders, and bcknobs shows them on a SCORE page after SYS (L1
 //! from the first page), each with the score's own range and steps. A move is sent back
-//! as /picoterm/slider SERIAL INDEX VALUE. bc_picoterm's own pages and MOD can't change a
-//! score, so they are skipped while one is open, unless mini tracks play too (picoterm
-//! then keeps the file /tmp/picoterm/minis).
+//! as /picoterm/slider SERIAL INDEX VALUE. Scores have a mixer of their own, bc_score: its
+//! pages GROUPS and FX shape the four groups the lanes play in. bcknobs changes between
+//! it and bc_picoterm when a score or a piece is opened, unless mini tracks play
+//! (picoterm then keeps the file /tmp/picoterm/minis). If bc_score isn't installed,
+//! bc_picoterm stays, and its pages, which can't change a score, are skipped.
 //!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
@@ -233,6 +235,10 @@ const PIECE_OPEN: &str = "/tmp/picoterm/piece"; // the piece open on the calc
 const MINIS: &str = "/tmp/picoterm/minis"; // exists while one of picoterm's mini tracks plays
 const PICOTERM_PORT: u16 = 57130;
 const PIECE_PATCH: &str = "bc_picoterm"; // the patch that mixes picoterm's tracks
+const SCORE_PATCH: &str = "bc_score"; // the one that mixes the groups of a Strudel score
+
+/// The mixer for a piece or score ("NAME.strudel").
+fn mixer_for(piece: &str) -> &'static str { if piece.trim().ends_with(".strudel") { SCORE_PATCH } else { PIECE_PATCH } }
 
 /// The sliders of the playing score, written by picoterm: a serial number, a line
 /// "value min max step name" for each, and "end".
@@ -1146,6 +1152,7 @@ fn main() {
     let mut last_status = Instant::now();
     let mut last_sliders = Instant::now();
     let mut sliders_text = String::new(); // the sliders file as last read
+    let mut mixer_failed = String::new(); // the piece whose mixer couldn't be loaded
     let mut pending: Vec<(usize, f32)> = Vec::new();
     // watchdog: ask scsynth about our node every second; if it's gone, start it again
     let mut last_query = Instant::now();
@@ -1391,8 +1398,10 @@ fn main() {
                     if let Some(p) = patch.as_deref().and_then(|d| d.strip_prefix("piece:")).map(str::to_string) {
                         open_piece(&p);
                         let _ = std::fs::write(PIECE_OPEN, &p); // tag it now; picoterm writes the same
-                        let has_mixer = s.view.as_ref().is_some_and(|v| v.names.iter().any(|d| d == PIECE_PATCH));
-                        patch = (has_mixer && s.def != PIECE_PATCH).then(|| PIECE_PATCH.to_string());
+                        let has = |m: &str| s.view.as_ref().is_some_and(|v| v.names.iter().any(|d| d == m));
+                        let mixer = if has(mixer_for(&p)) { mixer_for(&p) } else { PIECE_PATCH };
+                        let has_mixer = has(mixer);
+                        patch = (has_mixer && s.def != mixer).then(|| mixer.to_string());
                         piece_open = has_mixer;
                         if !has_mixer {
                             let def = s.def.clone();
@@ -1665,9 +1674,19 @@ fn main() {
                     header_dirty = true;
                 }
             }
-            // the mixer's pages only shape mini tracks: skip them while a score is open alone
-            let only = s.def == PIECE_PATCH && !Path::new(MINIS).exists()
-                && std::fs::read_to_string(PIECE_OPEN).is_ok_and(|p| p.trim().ends_with(".strudel"));
+            // opened on the calc: from one mixer to the other, if one of them plays. With
+            // mini tracks playing along their mixer stays
+            let open = std::fs::read_to_string(PIECE_OPEN).unwrap_or_default();
+            let (want, minis) = (mixer_for(&open), Path::new(MINIS).exists());
+            if spawn && s.view.is_none() && !open.trim().is_empty() && s.def != want && (s.def == PIECE_PATCH || s.def == SCORE_PATCH)
+                && !(want == SCORE_PATCH && minis) && mixer_failed != open && s.builds.compiling.is_none() {
+                if compile::status(&s.builds.dirs, want) != compile::Status::New && load_patch(&mut s, want, &progs, &synthdefs, &mut node, &send, spawn, Instant::now()) {
+                    watched = watch_key(&synthdefs, &s.def); save_system(&s, &progs);
+                    header_dirty = true; cells_dirty = [true; 16];
+                } else { mixer_failed = open.clone(); } // not installed: don't try again for this one
+            }
+            // bc_picoterm's pages only shape mini tracks: skip them while a score is open alone
+            let only = s.def == PIECE_PATCH && !minis && want == SCORE_PATCH;
             if only != s.only_score { s.only_score = only; header_dirty = true; println!("mixer pages {}", if only { "hidden" } else { "shown" }); }
             if s.leave_hidden() { header_dirty = true; if s.view.is_none() { cells_dirty = [true; 16]; } }
         }
