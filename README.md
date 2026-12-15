@@ -238,6 +238,27 @@ port, from the separate `picocalc-sclang-terminal` repo. Its synths play in
 their own group ahead of `bc_master`, and its stop-all leaves the patch alone.
 Without that file, nothing changes.
 
+Its pieces (`/mnt/SDCARD/picoterm/pieces/*.txt`) are listed in PROGRAMS →
+PATCHES after the patches, marked PIECE, with their text in the panel. A sends
+`/picoterm/open NAME` to picoterm's sclang (UDP 57130) and the piece opens on
+the PicoCalc, where its lines can be fired one by one, by paragraph or all at
+once. The piece open on the calc is tagged ON CALC. L1/R1 skip pieces.
+
+Opening a piece also loads `bc_picoterm`, the patch for pieces, and returns to
+the knob pages. While it's loaded, picoterm's tracks play through it instead of
+straight to the output, so the Brick shapes the sound while the calc changes
+the patterns:
+
+- SOUND: per instrument CUT, RES, REL and DRIVE (pad: WIDTH), drums TUNE, DECAY,
+  TONE and DRIVE. Centre = as written in the piece; they act on notes already
+  sounding.
+- MIX: a level and an effects send per group (drums, bass, lead, pad, pluck,
+  bell), master AMP and FILTER.
+- FX: a delay synced to the piece's tempo, a reverb, LOW CUT.
+
+Sets, morphs and recording work as with any patch. The bus numbers both sides
+use are listed at the top of `patches/bc_picoterm.scd`.
+
 ## Notes
 
 - **Development history.**
