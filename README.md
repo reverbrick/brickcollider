@@ -258,7 +258,9 @@ four groups: KICK, BASS, SYNTH and PERC (picoterm decides by their names). GROUP
 per group a level, FILT (left low-pass, right high-pass), DRIVE and FX, the send to the
 delay and reverb. FX has DUCK, how far the kick pushes each group down, the delay,
 the reverb and a master filter. At the starting values the score sounds as written.
-Sets, morphs and MOD work as with any patch. While mini tracks play, the patch that
+A score can also set this mixer and the MOD page itself, for each scene and over time
+(`// mix` and `// move` lines, see picoterm's README); a knob you turn is yours until the
+score starts again. Sets, morphs and MOD work as with any patch. While mini tracks play, the patch that
 is loaded stays.
 
 Opening a piece also loads `bc_picoterm`, the patch for pieces, and returns to

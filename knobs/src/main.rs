@@ -43,7 +43,8 @@
 //! pages GROUPS and FX shape the four groups the lanes play in. bcknobs changes between
 //! it and bc_picoterm when a score or a piece is opened, unless mini tracks play
 //! (picoterm then keeps the file /tmp/picoterm/minis). If bc_score isn't installed,
-//! bc_picoterm stays, and its pages, which can't change a score, are skipped.
+//! bc_picoterm stays, and its pages, which can't change a score, are skipped. A score can
+//! set bc_score and the MOD page itself: picoterm writes its settings to /tmp/picoterm/mix.
 //!
 //! Hot reload (with --spawn): the patch name lives in /tmp/brickcollider/patch. When
 //! that file, `<patch>.scsyndef` or `<patch>.map` changes, bcknobs loads the def into
@@ -265,6 +266,57 @@ fn parse_sliders(text: &str, now: Instant) -> Option<(i32, Vec<Option<Param>>)> 
     Some((serial, v))
 }
 
+/// The mixer settings a score asks for with its `// mix` and `// move` lines, written by
+/// picoterm: a serial number (a new one each time a score starts), a line "name value" for
+/// each setting and "end". Values are as the screen shows them: -0.3, D8TH, SYNTH_FILT.
+const MIX: &str = "/tmp/picoterm/mix";
+
+fn parse_mix(text: &str) -> Option<(String, Vec<(String, String)>)> {
+    let mut lines = text.lines();
+    let serial = lines.next()?.trim().to_string();
+    let mut v = vec![];
+    loop {
+        let l = lines.next()?; // no "end" yet: half written
+        if l == "end" { return Some((serial, v)); }
+        let (n, x) = l.split_once(' ')?;
+        v.push((n.to_string(), x.trim().to_string()));
+    }
+}
+
+/// What the score set last. A parameter moved by hand since then is left alone until
+/// the score starts again.
+#[derive(Default)]
+struct ScoreMix { serial: String, set: HashMap<String, f32>, yours: Vec<String> }
+
+impl ScoreMix {
+    /// Only what changed since the last time is set, so that the rest can be played by
+    /// hand. A start sets everything: what the score doesn't name goes to its default. A
+    /// score without any settings takes back those of the one before.
+    fn apply(&mut self, s: &mut State, serial: String, list: &[(String, String)]) {
+        let start = serial != self.serial;
+        if start { self.yours.clear(); }
+        let mut want: HashMap<String, f32> = HashMap::new();
+        for (n, text) in list {
+            match s.params.iter().flatten().find(|p| p.name == *n && p.score.is_none() && !n.starts_with("sys_")).and_then(|p| s.read_value(&p.hint, text)) {
+                Some(v) => { want.insert(n.clone(), v); }
+                None => if start { println!("score mix: {n} {text}?") },
+            }
+        }
+        let all = start && !list.is_empty();
+        for slot in 0..s.params.len() {
+            let Some(p) = s.params[slot].as_mut().filter(|p| p.score.is_none() && !p.name.starts_with("sys_")) else { continue };
+            let (new, was) = (want.get(&p.name).copied(), self.set.get(&p.name).copied());
+            if !start && was.is_some_and(|w| (w - p.value).abs() > 1e-4) && !self.yours.contains(&p.name) { self.yours.push(p.name.clone()); }
+            let Some(v) = new.or(if was.is_some() || all { Some(p.default) } else { None }) else { continue };
+            if self.yours.contains(&p.name) || (!start && new == was) || v == p.value { continue; }
+            p.value = v; p.dirty = true;
+            if slot / 16 == s.page { s.knobs[slot % 16].picked = false; } // the knob picks it up again
+        }
+        self.serial = serial;
+        self.set = want;
+    }
+}
+
 fn piece_names() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(PIECES_DIR).map(|d| d.flatten()
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".txt").or(Some(n).filter(|n| n.ends_with(".strudel")))).map(|n| format!("piece:{n}")))
@@ -396,6 +448,25 @@ impl State {
             Hint::Real(lo, hi, step) => Hint::real_text(v, *lo, *hi, *step),
             Hint::Dest => self.dest(v).and_then(|i| self.params[i].as_ref()).map_or("OFF".into(), |q| q.name.to_uppercase()),
         }
+    }
+    /// The other way round: the knob position for a value as the screen shows it.
+    fn read_value(&self, hint: &Hint, text: &str) -> Option<f32> {
+        let middle = |i: usize, n: usize| (i as f32 + 0.5) / n as f32;
+        let num = || text.parse::<f32>().ok().filter(|x| x.is_finite());
+        let v = match hint {
+            Hint::Enum(names) => middle(names.iter().position(|n| n.eq_ignore_ascii_case(text))?, names.len()),
+            Hint::Dest => {
+                let slots = self.patch_slots();
+                let i = if text.eq_ignore_ascii_case("off") { 0 } else { 1 + slots.iter().position(|&k| self.params[k].as_ref().is_some_and(|p| p.name.eq_ignore_ascii_case(text)))? };
+                middle(i, slots.len() + 1)
+            }
+            Hint::Bi => (num()? + 1.0) / 2.0,
+            Hint::Exp(lo, hi) => (num()?.max(*lo) / lo).ln() / (hi / lo).ln(),
+            Hint::Int(lo, hi) => (num()? - *lo as f32) / (hi - lo) as f32,
+            Hint::Value => num()?,
+            _ => return None, // notes and tunings
+        };
+        Some(v.clamp(0.0, 1.0))
     }
     /// Without the controller (A held + an arrow): the value one step from slot's.
     /// Lists, whole numbers, tunings, notes and MOD destinations move to the middle of
@@ -1152,6 +1223,9 @@ fn main() {
     let mut last_status = Instant::now();
     let mut last_sliders = Instant::now();
     let mut sliders_text = String::new(); // the sliders file as last read
+    let mut score_mix = ScoreMix::default();
+    let mut mix_text = String::new(); // the mix file as last read
+    let mut mix_node = 0; // the synth that got it: another one needs it again
     let mut mixer_failed = String::new(); // the piece whose mixer couldn't be loaded
     let mut pending: Vec<(usize, f32)> = Vec::new();
     // watchdog: ask scsynth about our node every second; if it's gone, start it again
@@ -1685,6 +1759,21 @@ fn main() {
                     header_dirty = true; cells_dirty = [true; 16];
                 } else { mixer_failed = open.clone(); } // not installed: don't try again for this one
             }
+            // the score's own settings, for its mixer
+            if s.def == SCORE_PATCH {
+                let text = std::fs::read_to_string(MIX).unwrap_or_default();
+                if text != mix_text || node != mix_node {
+                    if let Some((serial, list)) = parse_mix(&text) {
+                        if node != mix_node && serial != score_mix.serial { score_mix.set.clear(); }
+                        let before: Vec<Option<f32>> = (0..16).map(|k| s.param(k).map(|p| p.value)).collect();
+                        s.morph = None;
+                        score_mix.apply(&mut s, serial, &list);
+                        if s.view.is_none() { for k in 0..16 { if s.param(k).map(|p| p.value) != before[k] { cells_dirty[k] = true; } } }
+                        mix_text = text;
+                    }
+                    mix_node = node;
+                }
+            } else { mix_text.clear(); score_mix = ScoreMix::default(); }
             // bc_picoterm's pages only shape mini tracks: skip them while a score is open alone
             let only = s.def == PIECE_PATCH && !minis && want == SCORE_PATCH;
             if only != s.only_score { s.only_score = only; header_dirty = true; println!("mixer pages {}", if only { "hidden" } else { "shown" }); }
@@ -1780,6 +1869,32 @@ mod pad_tests {
         // B + A: back to the default
         assert_eq!(pad_reset(&mut s).1, Some(0));
         assert_eq!(s.param(0).unwrap().value, 0.5);
+    }
+    #[test] fn score_mix() {
+        let mut s = state();
+        let get = |s: &State, n: &str| s.params.iter().flatten().find(|p| p.name == n).map(|p| s.label(p)).unwrap();
+        let mut m = ScoreMix::default();
+        let go = |s: &mut State, m: &mut ScoreMix, t: &str| { let (n, l) = parse_mix(t).unwrap(); m.apply(s, n, &l); };
+        assert!(parse_mix("1\ncutoff .3\n").is_none()); // half written
+        s.params[2].as_mut().unwrap().value = 1.0;
+        go(&mut s, &mut m, "1\ncutoff .3\nwave tri\nmod1_dest cutoff\nmod1_rate 0.5\nmod1_depth -0.2\nnonsense 1\nend\n");
+        assert_eq!((get(&s, "cutoff").as_str(), get(&s, "wave").as_str(), get(&s, "len").as_str()), ("0.300", "TRI", "1")); // len: its default
+        assert_eq!((get(&s, "mod1_dest").as_str(), get(&s, "mod1_rate").as_str(), get(&s, "mod1_depth").as_str()), ("CUTOFF", "0.500", "-0.20"));
+        // by hand: what the score doesn't change stays, what it moves on is left to the hand
+        s.params[2].as_mut().unwrap().value = 0.5;
+        go(&mut s, &mut m, "1\ncutoff .4\nwave saw\nend\n");
+        assert_eq!((get(&s, "cutoff").as_str(), get(&s, "wave").as_str(), get(&s, "mod1_dest").as_str()), ("0.400", "SAW", "OFF"));
+        assert_eq!(s.param(2).unwrap().value, 0.5);
+        s.params[0].as_mut().unwrap().value = 0.9;
+        go(&mut s, &mut m, "1\ncutoff .5\nwave saw\nend\n");
+        go(&mut s, &mut m, "1\ncutoff .6\nwave saw\nend\n");
+        assert_eq!(get(&s, "cutoff"), "0.900");
+        go(&mut s, &mut m, "2\ncutoff .6\nend\n"); // started again
+        assert_eq!((get(&s, "cutoff").as_str(), get(&s, "wave").as_str()), ("0.600", "SIN"));
+        // a score without settings: those of the last one go, others stay
+        s.params[1].as_mut().unwrap().value = 0.9;
+        go(&mut s, &mut m, "3\nend\n");
+        assert_eq!((get(&s, "cutoff").as_str(), get(&s, "wave").as_str()), ("0.500", "SAW"));
     }
     #[test] fn score_sliders() {
         let mut s = state();
