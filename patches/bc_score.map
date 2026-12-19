@@ -12,9 +12,13 @@ kick_fx bass_fx synth_fx perc_fx
 
 @page FX
 # DUCK: how far the kick pushes a group down, DUCK_TIME: how long it takes to come back;
-# the delay follows the tempo: TIME is a fraction of the bar. DELAY_DRIVE: tape saturation
-# in its feedback, DELAY_WOW: the tape wobbles
+# the delay follows the tempo: TIME is a fraction of the bar.
 bass_duck synth_duck perc_duck duck_time
 delay_time:16TH/8TH/D8TH/4TH/D4TH/HALF delay_fb delay_tone delay_mix
 rev_size rev_damp reverb low_cut
-amp filter delay_drive delay_wow
+amp filter
+
+@page TAPE
+# DELAY_DRIVE: tape saturation in the delay's feedback, DELAY_WOW: the tape wobbles,
+# GLUE: compression and saturation of the whole mix
+delay_drive delay_wow glue

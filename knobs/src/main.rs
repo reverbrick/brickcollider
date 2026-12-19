@@ -26,6 +26,9 @@
 //!   PATCHES  knob n picks slot n, A loads it (its last used set), START twice puts
 //!            the current patch and sound there (as its set 1), L1/R1 load the
 //!            previous/next slot.
+//!   PARTS    with a Strudel score open, before the other two: the parts of its song and its
+//!            scenes, from /tmp/picoterm/parts. A goes there, START twice keeps the mix for
+//!            the scene, L1/R1 the part before / after (OSC to picoterm's sclang)
 //! B or SELECT goes back. bcknobs starts in the last used patch and set.
 //!
 //! Pieces: when the PicoCalc terminal (picoterm) is installed, the PATCHES list also
@@ -182,7 +185,7 @@ enum Ev {
 
 /// SELECT opens the SETS grid of the playing patch (16 cells; START pressed once arms
 /// storing) or, with X, the PATCHES list of every installed patch (`list`, `names`).
-struct ProgView { patches: bool, sel: usize, armed: bool, sets: Vec<bool>, list: Option<browser::List>, names: Vec<String>, moved: Instant, panel_drawn: bool }
+struct ProgView { generic: bool, patches: bool, sel: usize, armed: bool, sets: Vec<bool>, list: Option<browser::List>, names: Vec<String>, moved: Instant, panel_drawn: bool }
 
 impl ProgView {
     fn new(s: &State, progs: &Path, _synthdefs: &Path, patches: bool) -> ProgView {
@@ -195,7 +198,7 @@ impl ProgView {
             let i = names.iter().position(|d| *d == s.def).unwrap_or(0);
             (Some(browser::List::new(items, i, 768 - HEADER_H)), names)
         } else { (None, vec![]) };
-        ProgView { patches, sel, armed: false, sets, list, names, moved: Instant::now() - Duration::from_secs(1), panel_drawn: false }
+        ProgView { generic: false, patches, sel, armed: false, sets, list, names, moved: Instant::now() - Duration::from_secs(1), panel_drawn: false }
     }
     /// After loading another patch from the list (`follow`: select it) or a compile:
     /// update the tags (only rows that change are redrawn) and the panel.
@@ -283,12 +286,69 @@ fn parse_mix(text: &str) -> Option<(String, Vec<(String, String)>)> {
     }
 }
 
+/// The parts of the open score's song and its scenes, written by picoterm: a line
+/// "CURRENT PERCENT SCENE" (the part that plays, from 1, 0 = none; how far it is; the scene
+/// that plays or "-"), a line "part A 16" for each part (scene, bars), a line "scene A 5" for
+/// each scene (lanes), and "end".
+const PARTS: &str = "/tmp/picoterm/parts";
+const PART_CELLS: usize = 12; // the last row has the scenes
+
+#[derive(Default, PartialEq, Clone, Debug)]
+struct Parts { cur: usize, percent: u32, scene: String, parts: Vec<(String, u32)>, scenes: Vec<(String, u32)> }
+
+impl Parts {
+    fn parse(text: &str) -> Option<Parts> {
+        let mut lines = text.lines();
+        let mut f = lines.next()?.split(' ');
+        let mut p = Parts { cur: f.next()?.parse().ok()?, percent: f.next()?.parse().ok()?, scene: f.next()?.to_string(), ..Default::default() };
+        loop {
+            let l = lines.next()?; // no "end" yet: half written
+            if l == "end" { return Some(p); }
+            let mut f = l.split(' ');
+            let (kind, name, n) = (f.next()?, f.next()?.to_string(), f.next()?.parse().ok()?);
+            match kind { "part" => p.parts.push((name, n)), "scene" => p.scenes.push((name, n)), _ => {} }
+        }
+    }
+    /// The first part on the screen: songs of more than 12 parts turn the page.
+    fn first(&self) -> usize { self.cur.saturating_sub(1) / PART_CELLS * PART_CELLS }
+    /// Cell k: (part's number from 1, scene, bars or lanes); number 0: one of the scenes.
+    fn cell(&self, k: usize) -> Option<(usize, &str, u32)> {
+        if k >= PART_CELLS {
+            let name = ["A", "B", "C", "D"].get(k - PART_CELLS)?;
+            return self.scenes.iter().find(|x| x.0 == *name).map(|x| (0, x.0.as_str(), x.1));
+        }
+        let i = self.first() + k;
+        self.parts.get(i).map(|x| (i + 1, x.0.as_str(), x.1))
+    }
+    fn playing(&self, k: usize) -> bool {
+        match self.cell(k) { Some((0, name, _)) => self.scene == name, Some((n, ..)) => n == self.cur, None => false }
+    }
+}
+
+/// A message to picoterm's sclang.
+fn tell_picoterm(addr: &str, args: &[Arg]) {
+    let m = osc::msg(addr, args);
+    if let Err(e) = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|u| u.send_to(&m, ("127.0.0.1", PICOTERM_PORT))) { eprintln!("{addr}: {e}"); }
+}
+
 /// What the score set last. A parameter moved by hand since then is left alone until
 /// the score starts again.
 #[derive(Default)]
 struct ScoreMix { serial: String, set: HashMap<String, f32>, yours: Vec<String> }
 
 impl ScoreMix {
+    /// The mixer as it is now becomes the sound of a scene: "name value default?" for each
+    /// setting. From here on the score moves the knobs again that were moved by hand.
+    fn store(&mut self, s: &State) -> String {
+        let mut out = String::new();
+        for p in s.params.iter().flatten().filter(|p| p.score.is_none() && !p.name.starts_with("sys_")) {
+            let text = s.label(p);
+            out += &format!("{} {} {}\n", p.name, text.trim_start_matches('+'), u8::from((p.value - p.default).abs() < 1e-3));
+            if self.set.contains_key(&p.name) || self.yours.contains(&p.name) { self.set.insert(p.name.clone(), p.value); }
+        }
+        self.yours.clear();
+        out
+    }
     /// Only what changed since the last time is set, so that the rest can be played by
     /// hand. A start sets everything: what the score doesn't name goes to its default. A
     /// score without any settings takes back those of the one before.
@@ -385,6 +445,8 @@ struct State {
     hw_vol: Option<i32>, // the codec's "digital volume" (0..63, 0 = loudest), if read
     builds: Builds,
     score: i32, // serial number of the score sliders shown
+    parts: Option<Parts>,    // the open score's song and scenes
+    part_next: Option<usize>, // the cell of PARTS that was asked for and doesn't play yet
     only_score: bool, // a score is open on the calc: the mixer's pages can't change it, skip them
     focus: Option<usize>, // the cell the d-pad cursor is on (shown once the d-pad is used)
 }
@@ -404,6 +466,8 @@ fn build_buttons(maps: Vec<synthdef::ButtonMap>, old: &[Btn], spawn: bool) -> Ve
 fn fmt_sig(x: f32) -> String { if x < 1.0 { format!("{x:.3}") } else if x < 10.0 { format!("{x:.2}") } else { format!("{x:.0}") } }
 
 impl State {
+    /// SELECT shows the parts of the score that is open, not the mixer's own sets.
+    fn parts_shown(&self) -> bool { self.def == SCORE_PATCH && self.parts.is_some() && self.view.as_ref().is_some_and(|v| !v.patches && !v.generic) }
     /// Grid slot of the i-th knob with this hint (`:step` = palette, `:slot` = sequence).
     fn nth_slot(&self, hint: &Hint, i: usize) -> Option<usize> {
         self.params.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.hint == *hint)).nth(i).map(|(slot, _)| slot)
@@ -662,8 +726,11 @@ fn draw_status(fb: &mut fb::Fb, s: &State, now: Instant) {
 fn draw_header(fb: &mut fb::Fb, s: &State, now: Instant) {
     fb.rect(0, 0, fb.w, HEADER_H, BG);
     if let Some(v) = &s.view {
-        let w = fb.text(16, 14, 3, GREEN, if v.patches { "PATCHES" } else { "SETS" });
-        let (txt, col) = if v.armed { (format!("START AGAIN: STORE TO SET {:02}   B: CANCEL", v.sel + 1), RED) }
+        let parts = s.parts_shown();
+        let w = fb.text(16, 14, 3, GREEN, if v.patches { "PATCHES" } else if parts { "PARTS" } else { "SETS" });
+        let (txt, col) = if v.armed && parts { ("START AGAIN: KEEP THIS MIX FOR THE SCENE   B: CANCEL".to_string(), RED) }
+            else if parts { ("A GO   START KEEP MIX   X PATCHES / SETS".to_string(), NAME) }
+            else if v.armed { (format!("START AGAIN: STORE TO SET {:02}   B: CANCEL", v.sel + 1), RED) }
             else if let Some(m) = &s.morph { (format!("{} TO SET {:02}  {:.0}%", if m.glide.is_some() { "GLIDE" } else { "MORPH" }, m.target + 1, m.amount * 100.0), CYAN) }
             else if let Some(l) = &v.list { (format!("{} OF {}", l.sel + 1, l.len()), DIM) }
             else { (format!("{}  KNOB MORPH  A LOAD  START STORE  X PATCHES", pretty(&s.def)), NAME) };
@@ -723,7 +790,36 @@ fn draw_cell(fb: &mut fb::Fb, s: &State, k: usize) {
     }
 }
 
+/// A cell of PARTS: a part of the song, or in the last row a scene.
+fn draw_part_cell(fb: &mut fb::Fb, s: &State, v: &ProgView, p: &Parts, k: usize) {
+    let (cw, ch) = (fb.w / 4, (fb.h - HEADER_H) / 4);
+    let (x, y) = ((k % 4) * cw, HEADER_H + (k / 4) * ch);
+    fb.rect(x, y, cw, ch, BG);
+    let (ix, iy, iw, ih) = (x + 4, y + 4, cw - 8, ch - 8);
+    let playing = p.playing(k);
+    let frame = if v.sel == k { Some(if v.armed { RED } else { CYAN }) } else if playing { Some(GREEN) } else { None };
+    if let Some(c) = frame { fb.rect(ix - 4, iy - 4, iw + 8, ih + 8, c); }
+    let Some((n, scene, size)) = p.cell(k) else {
+        fb.rect(ix, iy, iw, ih, CELL_EMPTY);
+        if k >= PART_CELLS { fb.text(ix + 12, iy + 12, 3, DIM, &format!("SCENE {}", ["A", "B", "C", "D"][k - PART_CELLS])); }
+        return;
+    };
+    fb.rect(ix, iy, iw, ih, CELL);
+    let title = if n == 0 { "SCENE".to_string() } else { format!("{n}") };
+    fb.text(ix + 12, iy + 12, 3, if playing { GREEN } else { NAME }, &title);
+    fb.text(ix + 12, iy + 52, 6, VALUE, scene);
+    let waits = s.part_next == Some(k);
+    let text = if waits { "NEXT".to_string() } else if n == 0 { format!("{size} LANES") }
+        else if playing { format!("{} LEFT", size - (size * p.percent.min(99)) / 100) } else { format!("{size} BARS") };
+    fb.text(ix + 60, iy + 66, 3, if waits { CYAN } else if playing { GREEN } else { DIM }, &text);
+    if n > 0 {
+        fb.rect(ix + 12, iy + ih - 30, iw - 24, 14, BAR_BG);
+        if playing { fb.rect(ix + 12, iy + ih - 30, (iw - 24) * p.percent.min(100) as usize / 100, 14, GREEN); }
+    }
+}
+
 fn draw_prog_cell(fb: &mut fb::Fb, s: &State, v: &ProgView, k: usize) {
+    if let (true, Some(p)) = (s.parts_shown(), &s.parts) { return draw_part_cell(fb, s, v, p, k); }
     let (cw, ch) = (fb.w / 4, (fb.h - HEADER_H) / 4);
     let (x, y) = ((k % 4) * cw, HEADER_H + (k / 4) * ch);
     fb.rect(x, y, cw, ch, BG);
@@ -1129,7 +1225,7 @@ fn main() {
         knobs: [Knob::default(); 16], buttons: build_buttons(layout.buttons, &[], spawn), page: 0,
         midi: None, music: layout.music, titles: page_titles(&layout.titles, patch_pages), step: None, seq: None,
         view: None, program: None, morph: None, fine: false, rec: None, vol_shown: None, hw_vol: None,
-        focus: None, score: 0, only_score: false,
+        focus: None, score: 0, parts: None, part_next: None, only_score: false,
         builds: Builds { dirs: compile::Dirs::new(&bundle, &synthdefs), compiling: None, then_load: None, failed: HashMap::new() },
     };
     s.program = start_set;
@@ -1357,8 +1453,11 @@ fn main() {
                     input::BTN_START => { start = down; if down { combo_start = select || s.view.is_some(); } if down && select { combo = true } }
                     input::BTN_X if value != 2 && s.view.is_some() => {
                         if down { // PROGRAMS: switch grid
-                            let patches = !s.view.as_ref().is_some_and(|v| v.patches);
-                            s.view = Some(ProgView::new(&s, &progs, &synthdefs, patches));
+                            // PATCHES and SETS; with a score open PARTS, PATCHES, SETS
+                            let (patches, parts) = (s.view.as_ref().is_some_and(|v| v.patches), s.parts_shown());
+                            let generic = patches || (s.view.as_ref().is_some_and(|v| v.generic) && s.parts.is_none());
+                            let to_patches = parts || !(patches || (s.def == SCORE_PATCH && s.parts.is_some()));
+                            s.view = Some(ProgView { generic: generic && !to_patches, ..ProgView::new(&s, &progs, &synthdefs, to_patches) });
                             if s.morph.as_ref().is_some_and(|m| m.glide.is_none()) { s.morph = None; }
                             header_dirty = true; cells_dirty = [true; 16];
                         }
@@ -1406,6 +1505,33 @@ fn main() {
                     continue;
                 }
                 if let Some((sel, on_patches)) = s.view.as_ref().map(|v| (v.sel, v.patches)) {
+                    if s.parts_shown() && down && matches!(code, input::BTN_A | input::BTN_START | input::BTN_L1 | input::BTN_R1) && !select {
+                        let p = s.parts.clone().unwrap_or_default();
+                        // L1 / R1: the part before or after the one that plays
+                        let k = match code {
+                            input::BTN_L1 => p.cur.checked_sub(2).filter(|&i| i >= p.first()).map(|i| i - p.first()),
+                            input::BTN_R1 => Some(p.cur - p.first().min(p.cur)).filter(|&k| k < PART_CELLS),
+                            _ => Some(sel),
+                        };
+                        let cell = k.and_then(|k| p.cell(k).map(|(n, scene, _)| (k, n, scene.to_string())));
+                        let armed = s.view.as_ref().is_some_and(|v| v.armed);
+                        if let Some((k, n, scene)) = cell {
+                            if code == input::BTN_START {
+                                if armed {
+                                    let list = score_mix.store(&s);
+                                    tell_picoterm("/picoterm/mix", &[Arg::S(&scene), Arg::S(&list)]);
+                                    println!("mix kept for scene {scene}");
+                                }
+                                if let Some(v) = s.view.as_mut() { v.armed = !armed; }
+                            } else {
+                                if n > 0 { tell_picoterm("/picoterm/part", &[Arg::I(n as i32)]); } else { tell_picoterm("/picoterm/scene", &[Arg::S(&scene)]); }
+                                s.part_next = Some(k).filter(|&k| !p.playing(k));
+                                if let Some(v) = s.view.as_mut() { v.armed = false; v.sel = k; }
+                            }
+                        }
+                        header_dirty = true; cells_dirty = [true; 16];
+                        continue;
+                    }
                     let mut target = None;            // SETS: set to load
                     let mut patch: Option<String> = None; // PATCHES: patch to load
                     let mut full = true;              // redraw the whole SETS grid
@@ -1579,6 +1705,7 @@ fn main() {
                         s.knobs[k].raw = Some(raw);
                         continue;
                     }
+                    if s.parts_shown() { s.knobs[k].raw = Some(raw); continue; } // nothing to morph to
                     if s.view.is_some() { // SETS: knob n picks cell n and morphs towards set n
                         if let Some(v) = s.view.as_mut() { if v.sel != k { cells_dirty[v.sel] = true; v.sel = k; v.armed = false; } }
                         let same = s.morph.as_ref().is_some_and(|m| m.target == k && m.glide.is_none());
@@ -1759,6 +1886,20 @@ fn main() {
                     header_dirty = true; cells_dirty = [true; 16];
                 } else { mixer_failed = open.clone(); } // not installed: don't try again for this one
             }
+            // the song and the scenes of the open score
+            let new = if want == SCORE_PATCH { Parts::parse(&std::fs::read_to_string(PARTS).unwrap_or_default()) } else { None };
+            if new != s.parts {
+                let was = s.parts_shown();
+                let old = std::mem::replace(&mut s.parts, new);
+                if let Some(k) = s.part_next { if s.parts.as_ref().is_none_or(|p| p.playing(k)) { s.part_next = None; cells_dirty[k] = true; } }
+                if s.parts_shown() || was {
+                    let same = match (&old, &s.parts) { (Some(a), Some(b)) => a.parts == b.parts && a.scenes == b.scenes && a.first() == b.first(), _ => false };
+                    for k in 0..16 { // only what changed
+                        if !same || [&old, &s.parts].iter().any(|p| p.as_ref().is_some_and(|p| p.playing(k))) { cells_dirty[k] = true; }
+                    }
+                    if !same { header_dirty = true; }
+                }
+            }
             // the score's own settings, for its mixer
             if s.def == SCORE_PATCH {
                 let text = std::fs::read_to_string(MIX).unwrap_or_default();
@@ -1832,7 +1973,7 @@ mod pad_tests {
         State {
             def: "t".into(), offs: vec![0.0; params.len()], pages: params.len().div_ceil(16), params, knobs: [Knob::default(); 16], buttons: vec![], page: 0,
             midi: None, music: synthdef::Music::default(), titles: vec![], step: None, seq: None, view: None, program: None, morph: None,
-            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None, score: 0, only_score: false,
+            fine: false, rec: None, vol_shown: None, hw_vol: None, focus: None, score: 0, parts: None, part_next: None, only_score: false,
             builds: Builds { dirs: compile::Dirs::new(&d, &d), compiling: None, then_load: None, failed: HashMap::new() },
         }
     }
@@ -1869,6 +2010,30 @@ mod pad_tests {
         // B + A: back to the default
         assert_eq!(pad_reset(&mut s).1, Some(0));
         assert_eq!(s.param(0).unwrap().value, 0.5);
+    }
+    #[test] fn parts() {
+        let p = Parts::parse("2 40 B\npart A 16\npart B 8\npart C 32\nscene A 4\nscene B 6\nscene C 9\nend\n").unwrap();
+        assert_eq!(p.cell(1), Some((2, "B", 8)));
+        assert_eq!(p.cell(3), None);
+        assert_eq!(p.cell(12), Some((0, "A", 4)));
+        assert_eq!(p.cell(15), None); // no scene D
+        assert!(p.playing(1) && p.playing(13) && !p.playing(0) && !p.playing(12));
+        assert!(Parts::parse("2 40 B\npart A 16\n").is_none()); // half written
+        let many: String = (0..20).map(|_| "part A 4\n").collect();
+        let p = Parts::parse(&format!("14 0 A\n{many}end\n")).unwrap();
+        assert_eq!((p.first(), p.cell(0).unwrap().0, p.cell(7).unwrap().0, p.cell(8)), (12, 13, 20, None));
+    }
+    #[test] fn store_for_a_scene() {
+        let mut s = state();
+        let mut m = ScoreMix::default();
+        m.apply(&mut s, "1".into(), &[("cutoff".into(), ".2".into())]);
+        s.params[0].as_mut().unwrap().value = 0.8; // by hand
+        m.apply(&mut s, "1".into(), &[("cutoff".into(), ".3".into())]);
+        assert_eq!(s.params[0].as_ref().unwrap().value, 0.8); // yours
+        let t = m.store(&s);
+        assert!(t.starts_with("cutoff 0.800 0\nwave SIN "), "{t}");
+        m.apply(&mut s, "1".into(), &[("cutoff".into(), ".3".into())]);
+        assert!((s.params[0].as_ref().unwrap().value - 0.3).abs() < 1e-4); // the score's again
     }
     #[test] fn score_mix() {
         let mut s = state();
