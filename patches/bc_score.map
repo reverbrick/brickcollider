@@ -20,5 +20,6 @@ amp filter
 
 @page TAPE
 # DELAY_DRIVE: tape saturation in the delay's feedback, DELAY_WOW: the tape wobbles,
-# GLUE: compression and saturation of the whole mix
-delay_drive delay_wow glue
+# GLUE: compression and saturation of the whole mix, DELAY_FINE: the delay time between the
+# notes of TIME, from 3/4 to 4/3 of it (middle = exactly); it glides, so the echoes bend
+delay_drive delay_wow glue delay_fine:bi

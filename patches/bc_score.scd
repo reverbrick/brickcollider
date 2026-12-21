@@ -25,7 +25,8 @@ var specs = [
 	[\bass_duck, 0, 0.1], [\synth_duck, 0, 0.1], [\perc_duck, 0, 0.1], [\duck_time, 0.5, 0.1],
 	[\delay_time, 0.5, 0], [\delay_fb, 0.4, 0.1], [\delay_tone, 0.5, 0.1], [\delay_mix, 0.4, 0.1],
 	[\rev_size, 0.6, 0.1], [\rev_damp, 0.5, 0.1], [\reverb, 0.3, 0.1], [\low_cut, 0, 0.1],
-	[\amp, 0.7, 0.05], [\filter, 1, 0.1], [\delay_drive, 0, 0.1], [\delay_wow, 0, 0.3], [\glue, 0, 0.1]
+	[\amp, 0.7, 0.05], [\filter, 1, 0.1], [\delay_drive, 0, 0.1], [\delay_wow, 0, 0.3], [\glue, 0, 0.1],
+	[\delay_fine, 0.5, 0.1]
 ];
 var def = SynthDef(\bc_score, { |out = 0|
 	var k = (), kv = LagControl.names(specs.collect(_[0])).kr(specs.collect(_[1]), specs.collect(_[2]));
@@ -68,7 +69,8 @@ var def = SynthDef(\bc_score, { |out = 0|
 	rep = In.kr(16030);
 	loop = rep > 0;
 	sig = mix.(sig, CombN.ar(sig * (1 - loop), 2, (Select.kr(loop, [1/8, rep]) * bar).clip(0.02, 2), loop * inf.min(1e9)), Lag.kr(loop, 0.003));
-	dtime = Select.kr((k[\delay_time] * 6).floor.clip(0, 5), [1/16, 1/8, 3/16, 1/4, 3/8, 1/2]) * bar;
+	dtime = Select.kr((k[\delay_time] * 6).floor.clip(0, 5), [1/16, 1/8, 3/16, 1/4, 3/8, 1/2]) * bar
+		* (2 ** ((k[\delay_fine] - 0.5) * 0.83));   // fine: 0.75 to 1.33 times the note, 0.5 = exactly
 	dl = LocalIn.ar(2);
 	// DRIVE: each repeat goes through the tape again, louder than it would fade, and loses its
 	// lows. The loop always fades in the end (0.97), so it can't run away
