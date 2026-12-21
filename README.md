@@ -258,6 +258,19 @@ four groups: KICK, BASS, SYNTH and PERC (picoterm decides by their names). GROUP
 per group a level, FILT (left low-pass, right high-pass), DRIVE and FX, the send to the
 delay and reverb. FX has DUCK, how far the kick pushes each group down, the delay,
 the reverb and a master filter. At the starting values the score sounds as written.
+A score can also set this mixer and the MOD page itself, for each scene and over time
+(`// mix` and `// move` lines, see picoterm's README); a knob you turn is yours until the
+score starts again. TAPE has DELAY_DRIVE (saturation in the delay's feedback), DELAY_WOW (an
+unsteady tape) and GLUE (compression and soft saturation of the whole mix).
+
+With a score open, SELECT shows **PARTS** instead of SETS: the parts of its song, the one that
+plays with the bars that are left, and in the last row scenes A to D.
+- **A** goes to the selected part or scene from the next bar on, **L1 / R1** to the part before
+  or after.
+- **START** pressed twice keeps the mix as it is now for that scene: picoterm writes it into
+  the score.
+- **X** goes on to PATCHES, then to the mixer's own SETS.
+
 Sets, morphs and MOD work as with any patch. While mini tracks play, the patch that
 is loaded stays.
 
