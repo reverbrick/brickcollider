@@ -243,6 +243,23 @@ PATCHES after the patches, marked PIECE, with their text in the panel. A sends
 `/picoterm/open NAME` to picoterm's sclang (UDP 57130) and the piece opens on
 the PicoCalc, where its lines can be fired one by one, by paragraph or all at
 once. The piece open on the calc is tagged ON CALC. L1/R1 skip pieces.
+Strudel scores (`*.strudel`, marked SCORE) are listed the same way; picoterm
+plays them with rustel, through scsynth's two inputs, so LEVEL, the limiter and
+REC apply to them.
+
+While a score with sliders plays (`.lpf(slider(800, 100, 4000, 10))`), they are on
+a SCORE page after SYS, each with its own range and steps. The page comes up when
+the score starts; from the first page, L1 goes to it. Score sliders aren't stored
+in sets, and MOD can't target them.
+
+Scores have a mixer, `bc_score`, which loads by itself when one is opened (from the
+list or on the calc) and gives way to `bc_picoterm` when a piece is. The lanes play in
+four groups: KICK, BASS, SYNTH and PERC (picoterm decides by their names). GROUPS has
+per group a level, FILT (left low-pass, right high-pass), DRIVE and FX, the send to the
+delay and reverb. FX has DUCK, how far the kick pushes each group down, the delay,
+the reverb and a master filter. At the starting values the score sounds as written.
+Sets, morphs and MOD work as with any patch. While mini tracks play, the patch that
+is loaded stays.
 
 Opening a piece also loads `bc_picoterm`, the patch for pieces, and returns to
 the knob pages. While it's loaded, picoterm's tracks play through it instead of
